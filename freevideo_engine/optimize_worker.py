@@ -14,6 +14,7 @@ import threading
 
 import torch
 
+from . import room
 from .decode import decode_to_file
 from .locking import runtime_lock
 from .monitoring import save, Monitor
@@ -226,7 +227,7 @@ def run(request):
                 # certify headroom for a combined, unmeasured configuration.
                 memory_row = request.get('complete_baseline', observed) if not combined else observed
                 planned = candidate_plan(memory_row, current, maximum=20,
-                    live_gpu_free=torch.cuda.mem_get_info()[0], live_ram_available=available,
+                    live_gpu_free=room.free(torch=torch), live_ram_available=available,
                     live_ram_sample=memory)
                 result.setdefault('candidate_plans', []).append(planned)
                 choices = [item['patch'] for item in planned['candidates']]

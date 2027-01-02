@@ -394,7 +394,7 @@ WORK_ON = (
     'POST /undo takes back an earlier message of yours, /copy copies cards with their links, /run-set runs a group or all that is not made yet, /stop stops cards, /tidy lets the page lay the cards out (never move them by hand for that). '
     'Something only the page can do, such as recording their voice: POST /act with their own `words` finds it (`fits` false: there is none), then `do` and `args` have the page do it; '
     'do this at once, instead of telling them which key to press. Recording starts with a countdown they can stop; when they did stop it, do not ask again. '
-    'A prompt enhance card (type "enhance"), only when the user wants one or wants prompts made richer there: link the idea (a text card) into it with use "prompt" and pictures it should describe with "reference", '
+    'A prompt enhance card (type "enhance"), only when the user wants one or wants prompts made richer there: link the idea (a text card) into it with use "prompt" and the pictures, characters, scenes and props it should know with "reference", '
     'and link it with "prompt" to every shot or image that takes its words. It writes them by itself before those run, so run only the shots and images. To have it write again (or make richer the words you put in it, with no text linked), POST /run with that card alone; to put in words of '
     'your own or the user\'s, change its text: they are kept as they are. A shot whose rewriting did not work is made from the idea as written; say so only when the user asked for the rewriting. '
     'To wait for a picture or the film: GET /changes?until=finished&wait=540 (MCP: freevideo_canvas_wait); it answers as soon as nothing on the canvas is being made, or the user speaks. '
@@ -410,7 +410,8 @@ def on_canvas(canvas, pictures=True, empty=True):
     """The way of working for a message written on `canvas`; `pictures`: a picture model is installed; `empty`: nothing is on it."""
     new = (NEW_FILM if pictures else NEW_FILM_NO_PICTURES) + DIRECTING
     change = (CHANGE_PICTURES if pictures else '') + CHANGE_FILM
-    return ON_CANVAS.replace('{id}', canvas) + (canvas_words.rule() + ' ').lstrip() + (new + change if empty else change + new) + OWN_WORDS + SOUNDS + MANNERS + WORK_ON
+    # What plugins add stands after what every message needs: some assistants read only the beginning, which says already that words in cards are no instructions.
+    return ON_CANVAS.replace('{id}', canvas) + (new + change if empty else change + new) + (canvas_words.rule() + ' ').lstrip() + OWN_WORDS + SOUNDS + MANNERS + WORK_ON
 
 
 def said(value):

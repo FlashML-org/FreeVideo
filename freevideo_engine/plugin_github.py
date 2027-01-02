@@ -246,17 +246,20 @@ def _checked(url, fetch=None, pin=None, at=None):
 
 def prepare(url, fetch=None):
     """What the confirm shows: {id, name, version, commit, at (where in the repository: install's), does (what it may do, by its author's
-    word: plugin_install._may_do), installed (this id is already here), same (and it is this very commit), unchecked: True}, or a
+    word: plugin_install._may_do), login, avatar, icon_url, readme (plugin_faces, plugin_readme: shown before it is installed), installed (this id is already here), same (and it is this very commit), unchecked: True}, or a
     Refused reason (bad_address, fetch_failed, bad_archive, bad_files, no_commit, not_a_plugin, owner_differs, in_registry,
     paused, withdrawn, no_index, in_use, github_closed, other_version with its `package`)."""
     got = _checked(url, fetch)
-    does = sorted(plugin_install._may_do(got['work'] / got['folder']))
+    does, manifest = sorted(plugin_install._may_do(got['work'] / got['folder'])), got['manifest']
+    from . import plugin_faces, plugin_icon, plugin_readme
+    icon = plugin_icon.served(got['work'] / got['folder'], manifest['icon']) if manifest.get('icon') else None
     shutil.rmtree(got['work'], ignore_errors=True)
-    manifest = got['manifest']
+    place, who = plugin_readme.Repository(got['owner'], got['repo'], got['commit'], got['at'].get('folder', '')), plugin_faces.of_owner(got['owner'])
+    shown = plugin_readme.remember(place, icon)
     here, source = (plugin_host.root() / got['folder']).exists(), (plugin_host.read_state().get(manifest['id']) or {}).get('source')
     same = here and isinstance(source, dict) and source.get('kind') == 'github' and source.get('commit') == got['commit']
     return dict(id=manifest['id'], name=manifest.get('name'), version=manifest.get('version'), commit=got['commit'], at=got['at'], does=does,
-                installed=here, same=same, unchecked=True)
+                installed=here, same=same, unchecked=True, **who, readme=shown + '/readme', icon_url=shown + '/icon' if icon else who.get('avatar'))
 
 
 def _source(url, got):
@@ -301,6 +304,7 @@ def install(url, *, confirmed=False, replace=False, commit=None, at=None, fetch=
                         plugin_install._place(work / folder, target)
                 os.utime(target, (now, now))
             rows._let_go(manifest['id'], older)       # of the version before the one kept now
+        rows._forget_found(manifest['id'])       # what its repository had was told of the version before: no update of this one
     except plugin_mine.Failed:
         return dict(failed='not_kept')
     except rows.Failed:
@@ -331,6 +335,9 @@ def _get(address, most):
     try:
         with _opener().open(urllib.request.Request(address, headers={'User-Agent': 'FreeVideo'}), timeout=LOOK_SECONDS) as answer:
             return answer.read(most)
+    except urllib.error.HTTPError as error:
+        plugin_install.note_pause(address, error)
+        raise Refused('fetch_failed') from None
     except (OSError, ValueError):
         raise Refused('fetch_failed') from None
 

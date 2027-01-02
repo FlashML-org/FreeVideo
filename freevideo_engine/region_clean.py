@@ -156,7 +156,9 @@ def main(argv=None):
         if torch.cuda.is_available():
             if limit:
                 # The same allocator cap the video worker runs under (a benchmark of a smaller card).
-                torch.cuda.set_per_process_memory_fraction(min(1., limit / torch.cuda.get_device_properties(0).total_memory))
+                from . import room
+                total = torch.cuda.get_device_properties(0).total_memory
+                room.allow(min(limit, total), total, torch=torch)
             torch.cuda.reset_peak_memory_stats()
     except ImportError:
         torch = None

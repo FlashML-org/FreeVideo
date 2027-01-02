@@ -22,6 +22,8 @@ from functools import lru_cache
 _RAW_GRID = ContextVar('freevideo_raw_grid', default=None)
 # The seed of a request whose steps draw new noise (renoising).
 _RENOISE = ContextVar('freevideo_renoise', default=None)
+# What a plugin brought to go from one level to the next (step_rule_plugin).
+_RULE = ContextVar('freevideo_step_rule', default=None)
 
 
 @contextmanager
@@ -45,6 +47,16 @@ def renoising(seed):
         _RENOISE.reset(token)
 
 
+@contextmanager
+def ruled(rule):
+    """Each step but the last goes where this rule says; None: the straight steps."""
+    token = _RULE.set(rule)
+    try:
+        yield
+    finally:
+        _RULE.reset(token)
+
+
 def points(value, steps=None):
     """The unshifted noise levels a LoRA was distilled at, from 1 down to 0, one more than there are steps. None: evenly spaced."""
     if value is None:
@@ -57,16 +69,18 @@ def points(value, steps=None):
     return tuple(map(float, value))
 
 
-def check_options(shifts, renoise, step_cache, fast_mode, step_points=None, steps=None):
+def check_options(shifts, renoise, step_cache, fast_mode, step_points=None, steps=None, step_rule=None):
     """Raise for sampling settings that do not go together, before anything is loaded."""
     points(step_points, steps)
     if shifts:
         from .base_model import HYBRID, shifts as usable
         usable(HYBRID, shifts)
-    if fast_mode and (shifts or renoise or step_points):
+    if fast_mode and (shifts or renoise or step_points or step_rule):
         raise ValueError('The fastest mode samples on its own points')
     if renoise and step_cache is not None:
         raise ValueError('A step cache takes over what one step leaves to the next; steps that draw new noise leave nothing')
+    if renoise and step_rule:
+        raise ValueError('Steps that draw new noise are a rule of their own; another one cannot take their place')
 
 
 def _with(result, sample):
@@ -82,7 +96,23 @@ def refined(scheduler, model_output, timestep, sample):
     seed = _RENOISE.get()
     if seed is not None and not isinstance(scheduler, _scheduler_class()):      # that one has done it already
         result = _with(result, _renoised(scheduler, model_output, timestep, sample, seed))
+    if _RULE.get() is not None and not isinstance(scheduler, _scheduler_class()):
+        result = _by_rule(scheduler, model_output, timestep, sample, result)
     return result
+
+
+def _by_rule(scheduler, model_output, timestep, sample, result):
+    """The step of a plugin's rule in the place of `result`. `scheduler` has moved on: its step index is that of the level to reach."""
+    import torch
+    index = scheduler.step_index
+    if index == len(scheduler.sigmas) - 1:
+        return result       # to the finished film
+    straight = result[0] if isinstance(result, tuple) else result.prev_sample
+    held = 1 - timestep.to(device=sample.device, dtype=torch.float32)
+    rule = _RULE.get()
+    # Counted in the pass: a second one may take the last levels of a longer schedule.
+    return _with(result, rule.next(index - (len(scheduler.sigmas) - rule.steps), sample, sample.float() + held * model_output.float(),
+                                   float(scheduler.sigmas[index - 1]), float(scheduler.sigmas[index]), straight))
 
 
 def _renoised(scheduler, model_output, timestep, sample, seed):
@@ -157,6 +187,8 @@ def _scheduler_class():
             seed = _RENOISE.get()
             if seed is not None:
                 result = _with(result, _renoised(self, model_output, timestep, sample, seed))
+            if _RULE.get() is not None:
+                result = _by_rule(self, model_output, timestep, sample, result)
             if self.observer is not None:
                 self.observer(self, sample, result[0] if isinstance(result, tuple) else result.prev_sample)
             return result

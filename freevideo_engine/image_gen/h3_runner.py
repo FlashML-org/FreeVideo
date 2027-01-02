@@ -9,6 +9,7 @@ import secrets
 from pathlib import Path
 
 from . import image_pack
+from ..sampling_preview import disabled, watch
 from .runner import PictureRunner
 
 TIER_GROUP = 'h3-image:int8'
@@ -25,13 +26,16 @@ def files(model_root):
     return found
 
 
-def _previewer(send):
-    """The sampler's per-step preview callback for `send`, or None when previews are off or unavailable."""
-    if send is None:
-        return None
-    from . import step_preview
-    previewer = step_preview.Previewer(send)
-    return previewer if previewer.active else None
+PREVIEW = Path(__file__).with_name('step_preview_weights.json')
+
+
+def clean_latents(rows, velocity, sigma, latent_h, latent_w):
+    """What the sampler holds after a step as the clean latents (1, h, w, 24): its rows are 2 x 2 patches, row by row."""
+    lh, lw = latent_h // 2, latent_w // 2
+    if rows.ndim != 2 or rows.shape[0] != lh * lw:
+        raise ValueError('unexpected rows')
+    x0 = rows.detach().float() + float(sigma) * velocity.detach().float()
+    return x0.reshape(lh, lw, -1, 2, 2).permute(0, 3, 1, 4, 2).reshape(1, lh * 2, lw * 2, -1)
 
 
 def _stub(prompt, *, width, height, seed, progress, cancel, preview=None):
@@ -105,7 +109,6 @@ class H3Runner(PictureRunner):
         # with the plan so the picture can carry it.
         seed = secrets.randbits(32) if seed is None else seed
         self.last_plan = dict(seed=seed)
-        from ..frame_preview import disabled
         if disabled():
             preview = None
         if os.environ.get(STUB_ENV) == '1':
@@ -132,7 +135,7 @@ class H3Runner(PictureRunner):
                 (lambda: bool(cancel and cancel())), dit_path=self.files['dit'], vae_path=self.files['vae'],
                 encoder=setup.get('encoder'), comfy_root=setup.get('comfy_root'), comfy_python=setup.get('comfy_python'),
                 model_paths=setup.get('model_paths'), vram_gib=setup.get('vram_gib'), ram_gib=setup.get('ram_gib'),
-                stats=stats, preview=_previewer(preview), enter=stage, note=note,
+                stats=stats, preview=watch(preview, PREVIEW, clean_latents), enter=stage, note=note,
                 resident_endpoint=setup.get('resident_endpoint'), kept=self.kept,
                 reference_edge=setup.get('reference_edge'), sparing=setup.get('sparing') is True, loras=loras or ())
         except h3_pipeline.Cancelled:

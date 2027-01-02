@@ -80,7 +80,7 @@ class ProgressState:
                 'estimated_step_seconds', 'remaining_seconds', 'display_fraction',
                 'estimated', 'uniform_remaining_steps', 'overall', 'retry', 'warning', 'kernel_cache_note',
                 'new_request', 'reset', 'result', 'report_id', 'inner', 'compatibility', 'memory_tight', 'references', 'chain',
-                'frame_preview', 'waiting_task', 'route_note')
+                'frame_preview', 'waiting_task', 'route_note', 'pace', 'steps_kept', 'memory_stop')
         value = deepcopy({key: message[key] for key in keys if key in message})
         if message.get('task_id'):
             value.update({key: message[key] for key in ('task_id', 'prompt_id', 'executor_id', 'worker_prompt_id')
@@ -103,7 +103,7 @@ class ProgressState:
             if old and heartbeat:
                 # Replace only overall: the row and its age keep describing the
                 # last engine message, so a reopened page still sees a quiet engine.
-                value = dict(old['message'], overall=value['overall'])
+                value = dict(old['message'], overall=value['overall'], **{key: value[key] for key in ('pace',) if key in value})
                 value.pop('new_request', None)
                 value.pop('reset', None)
                 measured = old['measured']
@@ -482,7 +482,8 @@ class ReportDownloads:
             report = json.loads(data)
             report['freevideo_dispatch'] = dispatch
             data = json.dumps(report, ensure_ascii=False).encode('utf-8')
-        return data
+        from .plugin_code import unnamed
+        return unnamed(data)
 
 
     def goes_on(self, token):

@@ -335,6 +335,14 @@ def downloads(parent, root, keep):
     return rows
 
 
+def with_programs(targets):
+    """These, and what belongs to each (start_program.py): the FreeVideo.exe behind the small program an icon starts, and the small
+    program that waits for the icon."""
+    from .start_program import behind, beside
+    targets = list(targets)
+    return targets + [program for path in targets for program in (behind(path), beside(path)) if program and program != path]
+
+
 def recorded_targets(engine):
     """The launchers this installation's record says its shortcuts start: the desktop's, and the Start menu's, which is the only
     one where Windows did not allow the desktop. Only those that are there; empty when none is, or without a record that can
@@ -343,7 +351,7 @@ def recorded_targets(engine):
         record = json.loads((io_path(engine) / 'launcher' / 'desktop-shortcut.json').read_text(encoding='utf-8'))
         rows = [record, record.get('start_menu')]
         targets = [io_path(row['target']) for row in rows if isinstance(row, dict) and isinstance(row.get('target'), str) and row['target']]
-        return [path for path in targets if path.exists()]
+        return [io_path(path) for path in with_programs(targets) if io_path(path).exists()]      # the program behind one that has gone is used all the same
     except (OSError, ValueError, TypeError, AttributeError):
         return []
 
@@ -470,6 +478,41 @@ def _links_below(folder):
     return [Path(parent) / name for parent, _, names in os.walk(folder, onerror=stop) for name in names if name.lower().endswith('.lnk')]
 
 
+def freevideo_links(strict=True):
+    """{shortcut: what it starts} of this person's Windows shortcuts that name FreeVideo: on the desktop, in the Start menu, pinned. None
+    when one of them cannot be read; those that can, without `strict`."""
+    from .desktop_shortcut import desktop_directory, read_link_targets
+    folders = [desktop_directory()]
+    for variable, relative in (('APPDATA', 'Microsoft/Windows/Start Menu'), ('PROGRAMDATA', 'Microsoft/Windows/Start Menu'),
+                               ('APPDATA', 'Microsoft/Internet Explorer/Quick Launch'), ('PUBLIC', 'Desktop')):
+        if os.environ.get(variable):
+            folders.append(Path(os.environ[variable]) / relative)
+    links = []
+    for folder in folders:
+        # The desktop: one FreeVideo may not write to can hold an icon of an earlier version, so whatever cannot be
+        # read there (a folder that is away, any shortcut) leaves it unknown which copies are used.
+        desktop = folder is folders[0]
+        try:
+            paths = _links_below(folder) if desktop else folder.rglob('*.lnk') if folder.is_dir() else ()
+        except ValueError:
+            if strict:
+                raise
+            continue
+        for path in paths:
+            try:
+                data = path.read_bytes()[:1 << 16]
+            except FileNotFoundError:
+                continue   # deleted meanwhile
+            except OSError:
+                if strict and (desktop or 'freevideo' in path.name.lower()):
+                    return None
+                continue
+            if b'FreeVideo' in data or 'FreeVideo'.encode('utf-16-le') in data:
+                links.append(path)
+    targets = read_link_targets(links)
+    return None if strict and any(str(path) not in targets for path in links) else targets
+
+
 def shortcut_targets():
     """Programs the user's own shortcuts, pinned taskbar items or Dock items start.
 
@@ -479,36 +522,10 @@ def shortcut_targets():
     found = set()
     try:
         if windows():
-            from .desktop_shortcut import desktop_directory, read_link_targets
-            folders = [desktop_directory()]
-            for variable, relative in (('APPDATA', 'Microsoft/Windows/Start Menu'), ('PROGRAMDATA', 'Microsoft/Windows/Start Menu'),
-                                       ('APPDATA', 'Microsoft/Internet Explorer/Quick Launch'), ('PUBLIC', 'Desktop')):
-                if os.environ.get(variable):
-                    folders.append(Path(os.environ[variable]) / relative)
-            links = []
-            for folder in folders:
-                # The desktop: one FreeVideo may not write to can hold an icon of an earlier version, so whatever cannot be
-                # read there (a folder that is away, any shortcut) leaves it unknown which copies are used.
-                desktop = folder is folders[0]
-                if desktop:
-                    paths = _links_below(folder)
-                else:
-                    paths = folder.rglob('*.lnk') if folder.is_dir() else ()
-                for path in paths:
-                    try:
-                        data = path.read_bytes()[:1 << 16]
-                    except FileNotFoundError:
-                        continue   # deleted meanwhile
-                    except OSError:
-                        if desktop or 'freevideo' in path.name.lower():
-                            return None
-                        continue
-                    if b'FreeVideo' in data or 'FreeVideo'.encode('utf-16-le') in data:
-                        links.append(path)
-            targets = read_link_targets(links)
-            if any(str(path) not in targets for path in links):
+            links = freevideo_links()
+            if links is None:
                 return None
-            found |= {Path(target) for target in targets.values()}
+            found |= {Path(target) for target in links.values()}
         elif sys.platform == 'linux':
             from .desktop_shortcut import desktop_entry_target, linux_desktop_directory
             data = os.environ.get('XDG_DATA_HOME', '')
@@ -530,7 +547,7 @@ def shortcut_targets():
         pass  # No Dock preferences yet.
     except Exception:
         return None
-    return {path for path in map(resolved, found) if path}
+    return {path for path in map(resolved, with_programs(found)) if path}
 
 
 def other_accounts_possible(engine):

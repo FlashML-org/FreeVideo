@@ -23,6 +23,7 @@ CARD_SIZE = dict(w=320, h=180)   # a card that makes something, its frame unknow
 AREA, LONGEST = CARD_SIZE['w'] * CARD_SIZE['h'], 400   # what such a card covers; the longest either side gets
 INPUT_W = 168
 INPUTS = dict(cast=dict(w=INPUT_W, h=210), script=dict(w=INPUT_W, h=150), lora=dict(w=280, h=132), join=dict(w=320, h=384), agent=dict(w=240, h=96))
+SCRIPT = dict(w=320, h=220, least=dict(w=240, h=132), most=dict(w=720, h=800))   # a script card, as large as a corner of it was dragged to (cardBox.ts SCRIPT)
 PLACES = dict(setting=CARD_SIZE, prop=dict(w=210, h=210))   # a scene and a prop without a picture, and what each covers with one
 SOUND_SIZE = dict(w=320, h=128)   # a sound: an empty audio card, or an imported sound file (cardBox.ts SOUND_SIZE)
 TEXT = dict(least=76, most=360, pad=16, line=22, wide=14, narrow=7.5)   # words in a card: 14/22 inside 16 all round
@@ -139,6 +140,16 @@ def fit_height(card):
     return int(min(FIT['most'], max(FIT['least'], round(h))))
 
 
+def script_size(settings):
+    """What a script card is drawn at (cardBox.ts scriptSize): one an earlier version broke into shots keeps the room it had beside them."""
+    script = settings.get('script') if isinstance(settings.get('script'), dict) else {}
+    size = script.get('size')
+    sides = [size.get(side) for side in ('w', 'h')] if isinstance(size, dict) else []
+    if not sides or any(isinstance(side, bool) or not isinstance(side, (int, float)) or not -1e20 < side < 1e20 for side in sides):
+        return dict(INPUTS['script']) if script.get('segment') else dict(w=SCRIPT['w'], h=SCRIPT['h'])
+    return {side: int(min(SCRIPT['most'][side], max(SCRIPT['least'][side], math.floor(size[side] + .5)))) for side in ('w', 'h')}
+
+
 def card_size(card):
     """{w, h} the page draws `card` at (a card dict with 'type', 'settings', 'natural', 'text', 'ref', 'current' and
     'versions'; any may be missing)."""
@@ -160,6 +171,8 @@ def card_size(card):
         return dict(SOUND_SIZE)
     # A scene or a prop is drawn in its picture's own shape (natural); one placed before cards kept that is a character's size.
     settings = card.get('settings') if isinstance(card.get('settings'), dict) else {}
+    if kind == 'script':
+        return script_size(settings)
     own = PLACES.get(settings.get('cast_kind')) if kind == 'cast' else None
     if kind in INPUTS and not own:
         return dict(INPUTS[kind])

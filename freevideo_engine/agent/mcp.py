@@ -160,7 +160,10 @@ def tool_list():
                          else dict(write, openWorldHint=True, destructiveHint=name == 'unpublish'))
                     for name, tool in PLUGIN_PUBLISH_TOOLS.items())
         from .canvas_words import RULE
+        from .schema import PUBLISH_BY_PERSON
         for row in rows:
+            if row['name'] == PLUGIN_PUBLISH_TOOLS['login']:
+                row['description'] += ' ' + PUBLISH_BY_PERSON
             if row['name'] == CANVAS_TOOLS['read']:
                 row['description'] += ' ' + RULE
     from . import plugin_tools

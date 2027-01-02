@@ -4,12 +4,14 @@
                    "media": {"c1": {"file": "workflows/street.mp4", "from": "Made with FreeVideo by the author", "licence": "CC0-1.0"}}}]
 
 One that makes a sound has no "picture": the page draws a wave.
+"note" beside the label, {language: words}: what it does in its first line, then how it is used, a step to a line ("1. ..."). Its group
+says it over the cards on the canvas, where the person changes it or takes it away.
 `file` is what "Save as workflow" on the canvas writes (app/src/flows/file.ts). Such a file never holds media: here the plugin gives
 them beside it, by the card they go on. Everything in the folder is somebody else's data. The page reads the file by its own rule, as
 one that was sent to the person; here only the media named for its cards leave the folder, into the input folder under our names, as
 an upload does. Nothing runs and nothing is installed by it.
 
-read() is what is shown of them, taking what it can; problems() is the maker's check, and says all that is wrong."""
+read() is what is shown of them, taking what it can; looked() is the maker's check, and says all that is wrong."""
 import contextlib
 import functools
 import json
@@ -24,6 +26,7 @@ LISTED = 200        # of one plugin: the list of plugins, which holds them all, 
 DRAWN = 60          # cards its little drawing is made from; what is put on the canvas is whole
 EASY = 6            # cards that are seen whole without moving the canvas: more is only pointed out
 NAMES = dict(zh=10, other=34)
+NOTE = 1000         # characters of what stands over its cards, in each language
 PLACE = re.compile(r'(?i)[a-z0-9_][a-z0-9._-]*(?:/[a-z0-9_][a-z0-9._-]*){0,3}')
 CARD = re.compile(r'[A-Za-z0-9_-]{1,64}')
 END = '.freevideo.json'
@@ -109,6 +112,14 @@ def declared(folder):
         return None
 
 
+def _note(value):
+    """{language: words, in lines} of its "note", or None: what cannot be shown keeps nothing else from being so."""
+    from .plugin_host import LANGUAGE, MOST_LANGUAGES
+    rows = {tag: text.replace('\r\n', '\n').strip()[:NOTE] for tag, text in list(value.items())[:MOST_LANGUAGES]
+            if isinstance(tag, str) and LANGUAGE.fullmatch(tag) and isinstance(text, str) and text.strip()} if isinstance(value, dict) else {}
+    return rows if 'en' in rows else None
+
+
 def _rows(folder, only=None):
     """(number, its row of plugin.json, its label, its file) of those that can be used; `only`: that one alone."""
     from .plugin_host import _label
@@ -117,7 +128,7 @@ def _rows(folder, only=None):
         if only is not None and number != only:
             continue
         try:
-            file, label = _file(folder, row['file'], (END,), FILE_BYTES), _label(row['label'], None)
+            file, label = _file(folder, row['file'], (END,), FILE_BYTES), _label(row['label'], '')
         except (KeyError, TypeError, ValueError):
             continue
         if file is not None and label:
@@ -150,8 +161,9 @@ def shown(folder):
             continue
         drawing = _drawing(file, stat.st_mtime_ns, stat.st_size)
         if drawing is not None:
+            note = _note(row.get('note'))
             out.append(dict(number=number, label=label, picture=_file(folder, row.get('picture'), PICTURES, PICTURE_BYTES) is not None, cards=drawing[0], links=drawing[1],
-                            **({} if 'picture' in row else dict(sound=True))))
+                            **({} if 'picture' in row else dict(sound=True)), **(dict(note=note) if note else {})))
         if len(out) == LISTED:
             break
     return out
@@ -218,46 +230,57 @@ def _put(path, input_directory):
         shutil.rmtree(staging, ignore_errors=True)
 
 
-NO_PICTURE = 'no picture of what it makes'
 NONE = ('workflows', 'no example workflow', 'every plugin with a node comes with one people can put on the canvas and run: try each node with example true and no picture, video or sound in inputs, and FreeVideo writes it')
 
 
 def wanting(folder, kinds):
-    """A plugin that adds nodes and has no workflow: it runs here, and is not published."""
+    """A plugin that adds nodes and has no workflow: only pointed out."""
     return 'node' in (kinds or ()) and not declared(folder)
 
 
 def problems(folder, plugin_id, nodes=None, measure=True):
-    """[(where, problem, fix)] of what is wrong with them. `nodes` ({name: node} as registered) when the plugin was loaded: then also
+    """[(where, problem, fix)] of those that do not work as they are."""
+    return looked(folder, plugin_id, nodes, measure)[0]
+
+
+def looked(folder, plugin_id, nodes=None, measure=True):
+    """(what keeps one from working, what is only pointed out), each [(where, problem, fix)]. `nodes` ({name: node} as registered) when the plugin was loaded: then also
     whether the cards, their settings and their links are ones it has. `measure` opens the media."""
     rows = declared(folder)
-    if rows is None:
-        return []
-    if not isinstance(rows, list) or not rows:
-        return [('workflows', 'workflows is a list with one at least', FORM)]
+    if rows is None or rows == []:
+        return [], []
+    if not isinstance(rows, list):
+        return [('workflows', 'workflows is a list', FORM)], []
     from . import plugin_needs_here
-    out, used, beside = [], set(), plugin_needs_here.of(folder)
+    from .plugin_host import _label
+    out, looks, used, beside = [], [], set(), plugin_needs_here.of(folder)
     for number, row in enumerate(rows):
         where = 'workflows[%d]' % number
 
         def say(problem, fix):
             out.append((where, problem, fix))
+
+        def point(problem, fix):
+            looks.append((where, problem, fix))
         if not isinstance(row, dict):
             say('is not an object', FORM)
             continue
-        for key in sorted(set(row) - {'file', 'label', 'picture', 'media'})[:3]:
-            say('nothing reads the key %r' % str(key)[:40], FORM)
+        for key in sorted(set(row) - {'file', 'label', 'note', 'picture', 'media'})[:3]:
+            point('nothing reads the key %r' % str(key)[:40], FORM)
         label = row.get('label')
         if not isinstance(label, dict) or not all(isinstance(text, str) and 0 < len(text.strip()) <= NAMES['zh' if str(tag).startswith('zh') else 'other'] for tag, text in label.items()) \
                 or not label.get('en') or not any(label.get(tag) for tag in ('zh', 'zh-Hans', 'zh-CN')):
-            say('label needs a Chinese name of at most %(zh)d characters and an English one of at most %(other)d, as any other language' % NAMES, '"label": {"en": "Take something out of a video", "zh": "去掉视频里的一样东西"}')
+            (point if isinstance(label, (str, dict)) and _label(label, '') else say)('label needs a Chinese name of at most %(zh)d characters and an English one of at most %(other)d, as any other language' % NAMES, '"label": {"en": "Take something out of a video", "zh": "去掉视频里的一样东西"}')
+        note = row.get('note')
+        if 'note' in row and (not isinstance(note, dict) or not _note(note) or not any(note.get(tag) for tag in ('zh', 'zh-Hans', 'zh-CN')) or not all(isinstance(text, str) and len(text.strip()) <= NOTE for text in note.values())):
+            point('note is no text in English and in Chinese of at most %d characters in each language' % NOTE, '"note": {"en": "Use your own video, then generate.", "zh": "..."}')
         picture = _file(folder, row.get('picture'), PICTURES, PICTURE_BYTES)
         if 'picture' not in row:
             pass        # said below, unless what it makes is a sound: the page draws that itself
         elif picture is None:
-            say('picture is not a .png, .jpg or .webp file of this plugin of at most 1 MB', 'a picture this workflow made, 16:9, %d pixels wide or more' % PICTURE)
+            point('picture is not a .png, .jpg or .webp file of this plugin of at most 1 MB', 'a picture this workflow made, 16:9, %d pixels wide or more' % PICTURE)
         elif measure and not _wide(picture):
-            say('picture is not 16:9 and %d pixels wide or more' % PICTURE, 'a picture this workflow made, without words on it')
+            point('picture is not 16:9 and %d pixels wide or more' % PICTURE, 'a picture this workflow made, without words on it')
         file = _file(folder, row.get('file'), (END,), FILE_BYTES)
         content = _content(file) if file else None
         if content is None:
@@ -265,7 +288,7 @@ def problems(folder, plugin_id, nodes=None, measure=True):
             continue
         cards, links = content
         if 'picture' not in row and not _sounds(cards, links, nodes):
-            say(NO_PICTURE, 'a picture this workflow made, 16:9, %d pixels wide or more; only one that makes a sound has none' % PICTURE)
+            point('no picture of what it makes', 'a picture this workflow made, 16:9, %d pixels wide or more; only one that makes a sound has none' % PICTURE)
         media = row.get('media', {})
         if not isinstance(media, dict):
             say('media is not an object', FORM)
@@ -276,7 +299,7 @@ def problems(folder, plugin_id, nodes=None, measure=True):
                 say('%s: the file has no card of that name to put a file on' % name, 'its cards that take one: %s' % (', '.join(k for k, card in cards.items() if waits_for(card)) or 'none'))
                 continue
             if not isinstance(given, dict) or not all(isinstance(given.get(word), str) and given[word].strip() for word in ('from', 'licence')):
-                say('%s: where it comes from and its licence are not said' % name, '"from": "Made with FreeVideo by the author", "licence": "CC0-1.0"; only what you may pass on')
+                point('%s: where it comes from and its licence are not said' % name, '"from": "Made with FreeVideo by the author", "licence": "CC0-1.0"; only what you may pass on')
             path = _file(folder, given.get('file') if isinstance(given, dict) else None, _media_ends(), MEDIA_BYTES)
             if path is None:
                 say('%s: its file is not here, or is larger than 20 MB' % name, 'a picture, a video or a sound in the plugin\'s folder')
@@ -289,8 +312,8 @@ def problems(folder, plugin_id, nodes=None, measure=True):
     if nodes is not None:
         missing = [name for name in nodes if name not in used]
         if missing:
-            out.append(('workflows', 'no workflow has the node %s' % ', '.join(missing[:8]), 'one workflow at least for each node'))
-    return out
+            looks.append(('workflows', 'no workflow has the node %s' % ', '.join(missing[:8]), 'one workflow at least for each node'))
+    return out, looks
 
 
 def put(path, data):

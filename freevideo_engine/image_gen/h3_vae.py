@@ -30,6 +30,8 @@ import math
 import torch
 import torch.nn.functional as F
 
+from .. import room
+
 SPATIAL_RATIO = 16
 TILE = 256
 OVERLAP = 64
@@ -260,6 +262,7 @@ class H3ImageDecoder:
             for start in range(0, len(batch), max_batch):
                 chunk = torch.cat(batch[start:start + max_batch])
                 row.extend(self.decode_tiles(chunk).split(1))
+                room.beat('decode', (i, start), len(chunk))
             below = yo[i] if i < len(yo) else 0
             piece = stitch_row(row, above, yo[i - 1] if i else 0, below, xo)
             output[:, :, top:top + piece.shape[-2]] = piece
@@ -373,6 +376,7 @@ class H3ImageEncoder:
             row = []
             for start in range(0, len(tiles), max_batch):
                 row.extend(self.encode_tiles(torch.cat(tiles[start:start + max_batch])).float().split(1))
+                room.beat('references', (i, start), len(tiles[start:start + max_batch]))
             below = y_overlaps[i] if i < len(y_overlaps) else 0
             pieces.append(stitch_row(row, above, y_overlaps[i - 1] if i else 0, below, x_overlaps))
             above = row

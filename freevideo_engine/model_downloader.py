@@ -79,7 +79,7 @@ def run_one(store, row_id, clock=time.monotonic):
     if provider is None:
         return _end(store, row_id, 'failed', 'unknown_model')
     begun = row.get('have_bytes') or 0, row.get('bytes') or 0
-    samples, last, refused, fetched, asked, more_said = [], [0.0, None], [], None, [], [None]
+    samples, last, refused, fetched, asked, more_said, gone = [], [0.0, None], [], None, [], [None], []
 
     def check():
         stop = Stopping() if stop_asked(store.folder) else store.stopped(row_id)
@@ -90,6 +90,11 @@ def run_one(store, row_id, clock=time.monotonic):
     def progress(done, total, reason=None, more=None):
         nonlocal fetched
         now, fetched, more_said[0] = clock(), (done, total), more
+        # Each new try says how far it is as well: without a byte more the connection is still away, and the row goes on saying so.
+        if reason is None and gone and gone[0] == done and (more or {}).get('phase') != 'verify':
+            reason, more = 'offline', dict(more or {}, reconnecting=gone[1])
+        else:
+            gone.clear()
         if now - last[0] >= REPORT_SECONDS or done >= total or reason != last[1]:
             last[0], last[1] = now, reason
             try:
@@ -103,6 +108,7 @@ def run_one(store, row_id, clock=time.monotonic):
 
     def away(seconds):
         """No connection: the row says so, and goes on by itself when there is one again."""
+        gone[:] = [(fetched or begun)[0], seconds]
         try:
             store.report(row_id, *(fetched or begun), 0, 'offline', dict(more_said[0] or {}, reconnecting=seconds))
         except OSError:

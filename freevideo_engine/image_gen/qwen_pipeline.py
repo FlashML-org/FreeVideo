@@ -43,6 +43,7 @@ import torch
 from PIL import Image
 
 from .. import picture_size
+from . import card_room
 from .qwen_text import QwenTextEncoder
 
 
@@ -442,7 +443,7 @@ class QwenImageGenerator:
         on_card = False
         if torch.device(self.device).type == "cuda":
             floor = LORA_GPU_MARGIN + sum(Path(item["path"]).stat().st_size for item in loras)
-            on_card = torch.cuda.mem_get_info(self.device)[0] > floor
+            on_card = card_room.idle_free(torch) > floor
         branches = LoraSet(loras, device=self.device if on_card else "cpu")
         try:
             yield branches.attach(self.transformer)

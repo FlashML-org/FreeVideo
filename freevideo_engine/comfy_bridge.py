@@ -182,6 +182,9 @@ class _SafeProgress:
     def configure(self, **facts):
         return self._call('configure', **facts)
 
+    def stood(self, seconds):
+        return self._call('stood', seconds)
+
 
 class _PlainProgress:
     """Pass engine messages through unchanged when no estimate can be built."""
@@ -195,6 +198,9 @@ class _PlainProgress:
         return None
 
     def configure(self, **facts):
+        pass
+
+    def stood(self, seconds):
         pass
 
 
@@ -367,6 +373,7 @@ class WholeVideoProgress:
         self.slow_start = slow_start
         self.started = self.phase_started = self.last_tick = self.last_event = clock() if started is None else started
         self.last_publish = self.started
+        self.pace_said, self.pace_at = None, self.started
         self.rise_window = deque()
         self.hardware = dict(hardware or {})
         self.request = dict(width=1344, height=768, frames=243, base_steps=8,
@@ -1112,7 +1119,21 @@ class WholeVideoProgress:
         if heartbeat:
             overall['heartbeat'] = True
         self.last_publish = now
-        return dict(message, overall=overall)
+        message = dict(message, overall=overall)
+        if isinstance(message.get('pace'), dict):
+            message['pace'] = self._pace(message['pace'], now)
+        return message
+
+    def _pace(self, said, now):
+        """The engine's word that this pass is slow, as the page shows it: what is left at the present speed, a second pass as slow as this one."""
+        if said is not self.pace_said:          # else the same message is sent again, a little later
+            self.pace_said, self.pace_at = said, now
+        left = _timing_seconds(said.get('seconds'))
+        if left is not None and self.phase in self.steps:
+            later = [key for key in ('pass1', 'upscale', 'pass2', 'decode_save') if key not in self.completed]
+            for key in later[later.index(self.phase) + 1:] if self.phase in later else ():
+                left += self.weights.get(key, 0.) * (max(1., float(said.get('times') or 1.)) if key == 'pass2' else 1.)
+        return dict(slow=True, remaining_seconds=None if left is None else round(max(1., left - (now - self.pace_at)), 1))
 
     def annotate(self, message, *, event=None):
         message, event = dict(message), event or {}
@@ -1196,6 +1217,13 @@ class WholeVideoProgress:
         else:
             message = dict(self.last_message, **message)
         return self._render(message, now)
+
+    def stood(self, seconds):
+        """Nothing was made for so long, and that was no part of making it: neither the bar nor the time left counts it."""
+        self.started, self.phase_started = self.started + seconds, self.phase_started + seconds
+        self.last_tick = self.last_event = self.last_publish = self.clock()
+        self.rise_window.clear()
+        self.rise_window.append((self.last_tick, self.fraction))
 
     def observe(self, event):
         """Use an engine event that has no progress message, without publishing."""
@@ -1769,6 +1797,7 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
     started = time.monotonic()
     frames = saved['geometry'].get('frames') or 0
     label = 'Upscaling to %d × %d' % (width, height)
+    stood = [0.]
 
     def send(message):
         if not progress:
@@ -1777,16 +1806,20 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
         done, total = message.get('done'), message.get('total')
         elapsed = time.monotonic() - started
         fraction, remaining = 0., None
-        if message.get('downloading') and total:
+        waits = {'card_wait': message['card_wait']} if 'card_wait' in message else {}
+        if waits:
+            fraction = stood[0]         # where it was: it goes on by itself once other programs leave it room
+        elif message.get('downloading') and total:
             fraction = .05 * done / total
         elif message.get('unit') == 'frames' and total:
             fraction = .05 + .95 * done / total
             if done:
                 remaining = elapsed / done * (total - done)
-        progress(dict({key: value for key, value in message.items() if key != 'downloading'}, report_id=report_id,
+        stood[0] = fraction
+        progress(dict({key: value for key, value in message.items() if key not in ('downloading', 'card_wait')}, report_id=report_id,
                       label=label if message.get('unit') == 'frames' else message.get('label', label),
                       phase=frame_upscale.STAGE, overall=dict(status='running', estimated=True, fraction=min(fraction, .99),
-                      remaining_seconds=remaining, elapsed_seconds=elapsed)))
+                      remaining_seconds=remaining, elapsed_seconds=elapsed, **waits)))
 
     def release():
         # Only when the small model does not fit beside what other requests keep in the GPU.
@@ -1800,7 +1833,7 @@ def upscale_frames(upscale_from, output_directory, *, source=None, environ=None,
         send({'label': label, 'done': 0, 'total': frames, 'unit': 'frames'})
         result = frame_upscale.upscale(video, output, root=root, device=backend, python=machine['python'],
                                        environ=environment, progress=send, interrupted=interrupted, release_models=release,
-                                       kind=kind, shown=own)
+                                       kind=kind, shown=own, card=machine.get('gpu_uuid'))
         if comfy_metadata:
             from .comfy_metadata import embed_comfy_metadata
             state['workflow_in_video'] = embed_comfy_metadata(output, **comfy_metadata)
@@ -2027,14 +2060,14 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
              continue_from=None, frames=None, first_frame_reference=False, voice_reference=False, hide_tail=False,
              step_cache=None, upscale_factor=2, allow_empty_prompt=False, upscale_from=None, upscale_to=None,
              fast_mode=None, shown_estimate=None, resume_run=None, region_edit=None, after_fast=None,
-             model='', model_lora='', model_sparse=None, attention=None, any_first=False, chosen=None, not_used=None):
+             model='', model_lora='', model_sparse=None, attention=None, any_first=False, chosen=None, not_used=None, step_rule=None):
     # chosen: (the quality level the request names, which choice of it that was), not_used: {name, why} of an acceleration that was chosen
     # and is not used (levels.not_used), both for the record of the video (accel_record).
     asked_of = chosen
     from .accel_record import request as acceleration_request
     received = dict(two_pass=two_pass, base_steps=base_steps, refine_steps=refine_steps, upscale_factor=upscale_factor,
                     step_cache=step_cache, fast_mode=fast_mode, attention=attention, model=model, model_lora=model_lora,
-                    model_sparse=model_sparse)
+                    model_sparse=model_sparse, step_rule=step_rule)
     from .comfy_environment import NOT_DISPATCHED, control_process
     # Not only under the first `continue_from` check: the second pass of a preview takes continue_from from the
     # preview's saved command further down, and the checks after that use this name too.
@@ -2048,15 +2081,23 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         return upscale_frames(upscale_from, output_directory, source=source, environ=environ, progress=progress,
                               interrupted=interrupted, release_models=release_models, comfy_metadata=comfy_metadata,
                               kind=upscale_to)
-    from .tiers import STEP_CACHES, attention as attention_pair
+    from .tiers import STEP_CACHES, attention as attention_pair, step_cache_known
     from .two_pass import SCALES
     attention = attention_pair(attention)
     if upscale_factor not in SCALES:
         raise ValueError('Upscale factor must be one of ' + ', '.join('%g' % value for value in SCALES))
     if step_cache == 'none':
         step_cache = None
-    if step_cache not in STEP_CACHES:
+    if not step_cache_known(step_cache):
         raise ValueError('Step cache must be none, ' + ', '.join(c for c in STEP_CACHES if c))
+    if step_cache not in STEP_CACHES and not refine_from:       # a second pass has none: what its first one was made with does not matter
+        from .plugin_pieces import there
+        if not there(step_cache):
+            raise ValueError('The plugin that brings this acceleration is not turned on, or is another version now')
+    if step_rule and not refine_from:
+        from .plugin_pieces import there
+        if not there(step_rule):
+            raise ValueError('The plugin that brings this acceleration is not turned on, or is another version now')
     if type(first_frame_reference) is not bool:
         raise ValueError('First-frame reference must be a boolean')
     if type(voice_reference) is not bool:
@@ -2117,6 +2158,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         model_of, model_sparse = arguments, previous.get('model_sparse')
         any_first = '--any-first-pass' in arguments
         attention = argument(arguments, '--attention')      # the same video is gone on with
+        step_rule = argument(arguments, '--step-rule')
+        if step_rule:
+            from .plugin_pieces import there
+            step_rule = step_rule if there(step_rule) else None     # its plugin went since: the second pass is made without it
         # The preview's own permission for an empty prompt travels with its saved request.
         allow_empty_prompt = allow_empty_prompt or '--allow-empty-prompt' in arguments
     upscale_from = optional_text(upscale_from)
@@ -2167,6 +2212,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     validate_flags(preview, upscale, two_pass, base_steps, made_for)
     if model_arguments and fast_mode is not None:
         raise ValueError('The fastest mode was trained for other weights than these')
+    if '--renoise' in model_arguments:
+        step_rule = None            # steps of that LoRA are a rule of their own (step_grid.check_options); the record says it was left out
     # model_sparse False: this request leaves the sparse attention of its model out, though it is installed.
     sparse = None if model_sparse is False else chosen_model.sparse(machine, model)
     continuation = None
@@ -2177,7 +2224,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         check(continue_from, sampling_canvas(canvas, staged=staged)[0])
 
     if machine.get('device_backend') == 'mps':
-        attention = None            # a Mac's engine has one, whatever a stack from another computer names
+        attention = step_rule = None            # a Mac's engine has one of each, whatever a stack from another computer names
     if step_cache == 'fbcache' and machine.get('device_backend') == 'mps':
         # Only the audio-video EasyCache is ported to Mac: the request samples every step,
         # and its identity is that of the same request without a cache.
@@ -2264,7 +2311,9 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         run = look_for(output_directory, request_identity)
     stopped, run = (run, None) if mac else (None, run)
     resuming = run is not None
+    stopped_before = None
     if resuming:
+        stopped_before = stopped_text.said(run)
         stopped_text.set_aside(run)
     else:
         run = Path(output_directory).resolve() / 'FreeVideo' / time.strftime('%Y-%m-%d', time.gmtime()) / uuid.uuid4().hex
@@ -2293,6 +2342,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         command.append('--allow-empty-prompt')
     if step_cache is not None:
         command += ['--step-cache', step_cache]
+    if step_rule and fast_mode is None and work is None:
+        command += ['--step-rule', step_rule]
     if attention is not None:
         command += ['--attention', attention]
     if fast_mode is not None:
@@ -2416,14 +2467,19 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
     # The engine this run starts, and the worker kept between runs, which is started by this program instead.
     told = Told(lambda: [each.pid for each in (process, KEPT.process) if each is not None], card,
                 kept=lambda: goes_on and (macos_resume.kept if mac else stopped_text.anything_kept)(run))
+    sampled_to, latest = {}, {}
     def send_progress(message, event=None):
         told.heard(message)
+        if message.get('phase') == 'sampling':
+            sampled_to.update({key: message[key] for key in ('done', 'total') if type(message.get(key)) is int})
         if progress:
             value = told.on(whole_progress.annotate(dict(message, report_id=report_id), event=event))
             if message.get('phase') in ('sample_finalize', 'decode') or message.get('timing_phase') in ('decode', 'encoding'):
                 frame_state[0] = None
             if frame_state[0] is not None:
                 value = dict(value, frame_preview=frame_state[0])
+            latest.clear()
+            latest.update(value)
             progress(value)
     from .result_cache import ResultCache, made_of, request_key, inspect_bounded
     cache = ResultCache(output_directory)
@@ -2457,6 +2513,53 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         if progress and heartbeat:
             progress(told.on(heartbeat))
     model_name = _LAST_ENGINE['making'] = model or 'vdn'         # as accel_record says it
+    card_wait = None
+
+    def short_of_card():
+        """Where the run stopped for want of the card's memory with the least it can take; None for every other end."""
+        try:
+            return None if mac else stopped_text.memory_stop(run, estimated=True, **sampled_to)
+        except Exception:       # then it ends as it did
+            logging.warning('FreeVideo could not tell where the video stopped.', exc_info=True)
+            return None
+
+    def room_again(stop):
+        """Whether the same run goes on from what it kept: at once, or when other programs have given the card's memory back."""
+        nonlocal card_wait, started
+        from .card_wait import AGAIN, CANCELLED, Wait
+        from .comfy_environment import executor_device
+        from .resident_process import OWNER
+        if card_wait is None:
+            card_wait = Wait(executor_device(environment) or machine.get('gpu_uuid'), 'video')
+        # What we keep of models ourselves is no reason to wait; meanwhile the card is free for other work of ours.
+        OWNER.release('card_memory')
+        OWNER.active = False
+        where = {'at': stop['at'], **{key: stop[key] for key in ('step', 'total') if key in stop}}
+
+        def said(seconds):
+            if not state.get('waiting_card'):
+                state['waiting_card'] = True
+                try:
+                    save(run / 'comfy-request.json', state)
+                except OSError:     # only for the report: a full disk ends no wait
+                    pass
+            told.heard()
+            if progress:
+                value = told.on({key: item for key, item in latest.items() if key not in ('pace', 'reset', 'new_request', 'retry', 'route_note')})
+                progress(dict(value, overall=dict(value.get('overall') or {}, card_wait=where, remaining_seconds=None)))
+        began = time.monotonic()
+        try:
+            ended = card_wait.again(stop['at'], stop['kept'], need=stopped_text.needed(run),
+                                    stopped=lambda: bool(interrupted and interrupted()), said=said)
+        finally:
+            waited = time.monotonic() - began
+            started += waited
+            whole_progress.stood(waited)
+            state.pop('waiting_card', None)
+            state['waited_for_card'] = card_wait.record()
+        if ended == CANCELLED:
+            raise KeyboardInterrupt
+        return ended == AGAIN
     try:
         # The first message also names where this run keeps its work: a run started again after FreeVideo stopped
         # names it as resume_run.
@@ -2605,6 +2708,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
         if step_cache is not None:
             # A cache changes the arithmetic; without one the identity stays that of earlier versions.
             keyed = dict(keyed, step_cache=step_cache)
+        if '--step-rule' in command:
+            keyed = dict(keyed, step_rule=step_rule)
         if attention is not None:
             keyed = dict(keyed, attention=attention)        # other last bits, or another picture
         if fast_mode is not None:
@@ -2702,8 +2807,10 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
             kept = kept_for(resident_after(state['resident_since_last']), engine_settings, model_name)
             whole_progress.configure(kept=kept)
         # One more run only when the first stopped on a prepared model's file or folder that was not found and those
-        # files were downloaded again (repair_model_files); a second failure is reported as it is.
-        for attempt in (1, 2):
+        # files were downloaded again (repair_model_files); a second failure is reported as it is. And as often as it takes where
+        # the card had no room for the least it can take (room_again).
+        attempt = 1
+        while True:
             send_progress({'label': 'Preparing %.3f s video + audio · %d × %d' %
                            (canvas['seconds'], width, height)})
             if resident:
@@ -2754,7 +2861,8 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 # Only a failed run is looked at, and only once: the second run's failure is reported as it is.
                 went_wrong = bool(returncode) and attempt == 1 and calculation_not_finite(run)
                 repairable = went_wrong or bool(returncode) and attempt == 1 and model_file_not_found(machine, run)
-                if returncode and not repairable:
+                short = short_of_card() if returncode and not repairable else None
+                def failed():
                     from .comfy_launcher_api import repair_hint, request_repair
                     from .failure_details import generation_failure, runtime_explanation
                     hint = repair_hint()
@@ -2763,10 +2871,27 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                         # The launcher shows its Repair card when it next reads the page check.
                         request_repair(changed)
                     from .locking import own_holders
-                    raise RuntimeError(generation_failure(run, returncode, repair=hint,
-                                                          own_holders=own_holders()))
+                    return RuntimeError(generation_failure(run, returncode, repair=hint, own_holders=own_holders()))
+                if returncode and not repairable and short is None:
+                    raise failed()
             if not returncode:
                 break
+            if short is not None:
+                if not room_again(short):
+                    raise failed()
+                # Pictures, sound and the like may have been made meanwhile: what they keep on the card goes again.
+                STEWARD.make_room('video', cancelled=lambda: bool(interrupted and interrupted()))
+                stopped_text.set_aside(run)
+                for tail in tails:
+                    tail.reset()
+                if '--resume-run' not in command:
+                    command.append('--resume-run')
+                state['command'] = command
+                save(run / 'comfy-request.json', state)
+                whole_first = planned.get('enabled') and short['at'] == 'sample' and short['kept'] >= (planned.get('base_steps') or math.inf)
+                send_progress({'phase': 'recovery', 'label': 'Adjusting memory placement and retrying', 'retry': dict(
+                    kind='gpu_oom', failed_phase=short['at'], reuse_sampling=short['at'] == 'decode', reuse_first_pass=bool(whole_first))})
+                continue
             # Outside the device lease: a download does not hold the GPU from other work.
             wrong = {}
             if went_wrong:
@@ -2803,6 +2928,7 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                 tail.reset()
             save(run / 'comfy-request.json', state)
             send_progress({'reset': True, 'label': 'Preparing video'})
+            attempt = 2
         _LAST_ENGINE.update(settings=engine_settings, early=early_settings, plan=planned, sampled=sampled, model=model_name)
         try:
             # The next request's first estimate starts from this video's own times.
@@ -2934,6 +3060,13 @@ def generate(prompt, width, height, seconds, seed, output_directory, *,
                     state['busy_lock'] = busy
             except Exception:
                 pass
+        if not cancelled and not mac:
+            try:
+                stop = stopped_text.memory_stop(run, stopped_before or stopped_text.last_stop(output_directory, request_identity, run), **sampled_to)
+                if stop is not None:
+                    state['memory_stop'] = error.memory_stop = stop
+            except Exception:   # only what is said of it
+                logging.warning('FreeVideo could not tell where the video stopped.', exc_info=True)
         try:
             if cancelled:
                 # Windows may terminate the CLI before its finally block runs.

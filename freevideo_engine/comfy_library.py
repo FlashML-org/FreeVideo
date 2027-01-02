@@ -950,6 +950,21 @@ def typed_prompt(output_directory, identity, prompt, letters=_TYPED_LETTERS):
     return _one_line(words)[:letters].strip() or None
 
 
+def request_name(prompt, workflow, letters=_TYPED_LETTERS):
+    """What to call a video that was asked for and not made, on one line: the words typed for it, as its workflow keeps them, else what
+    the model was to be sent, read as typed_prompt reads it."""
+    def written(text, how):
+        # A text that is little but headings would keep the patterns busy for minutes; no rewrite has each more than once or twice.
+        return sum(map(text.count, ('subject_definitions:', 'retention_analysis:', '_description:', 'overall_soundscape:', '<Subject 1> is '))) < 20 and how.match(text)
+    sent = next((str(node['inputs'].get('text') or '') for node in prompt.values()
+                 if isinstance(node, dict) and node.get('class_type') == 'FreeVideoGenerate' and isinstance(node.get('inputs'), dict)), '')
+    own = _own_words(workflow)
+    found = {own} if own is not None else {_typed_in(node, box) for node, box in _boxes(workflow)}
+    found = [words for words in found if words.strip() and not written(words, _DEFINITIONS) and not written(words, _REWRITTEN)]
+    words = found[0] if len(found) == 1 else _names_back(sent) if written(sent, _DEFINITIONS) else _pictured(sent) if written(sent, _REWRITTEN) else sent
+    return _one_line(words)[:letters].strip()
+
+
 def _first_part_name(output_directory, identity, letters):
     """What a joined video is called, or None: by its whole description (_whole_name), else as its first part. A larger
     copy of one asks the video it was made from."""
@@ -1136,7 +1151,7 @@ def _names_back(prompt):
     text = prompt.lstrip()
     end = _DEFINED.search(text) or _AFTER.search(text)
     head, body = (text[:end.end()], text[end.end():]) if end else (text, '')
-    names = dict(re.findall(r'<Subject (\d+)> is ([^\n]*?)[:.](?=\s|$)', head))
+    names = dict(re.findall(r'<Subject (\d+)> is ([^\n]*?)(?: \(also called [^()\n]*\))?[:.](?=\s|$)', head))
     if not body.strip():
         return ' '.join('@' + name for name in names.values())
     field = _VISUAL_FIELD.search(body)

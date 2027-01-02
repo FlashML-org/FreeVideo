@@ -210,10 +210,15 @@ def watch(server, root):
     def queue():
         jobs = getattr(server, '_freevideo_agent', None)
         return jobs is not None and jobs.moving()
+
+    def loops():
+        later = getattr(server, '_freevideo_later', None)
+        return later is not None and later.loops.going()[1]
     # The register knows what is on the GPU now, whoever put it there; the queue also what is about to be.
     KEEPER.probe('gpu', lambda: ACTIVITY.busy(yielding=True))
     KEEPER.probe('queue', queue)
     KEEPER.probe('parts', parts)
+    KEEPER.probe('loops', loops)
     KEEPER.probe('engine-install', engine_install)
 
 

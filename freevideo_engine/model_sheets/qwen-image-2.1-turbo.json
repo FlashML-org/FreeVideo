@@ -1,0 +1,189 @@
+{
+ "schema": 1,
+ "id": "qwen-image-2.1-turbo",
+ "label": "Qwen-Image 2.1",
+ "kind": "image",
+ "sound": false,
+ "license": {
+  "name": "Qwen RESEARCH LICENSE AGREEMENT",
+  "url": "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE",
+  "consent": false,
+  "words": {
+   "en": "Qwen Research License Agreement",
+   "zh": "Qwen 研究许可协议"
+  },
+  "note": {
+   "en": "For research and evaluation only; commercial use needs a separate license",
+   "zh": "仅限研究和评估使用，商用须另行取得许可"
+  }
+ },
+ "files": [
+  {
+   "file": "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors",
+   "repo": "Comfy-Org/Qwen-Image-2.1",
+   "revision": "main",
+   "bytes": 7256787829,
+   "sha256": "8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c",
+   "modelscope": {
+    "repo": "Comfy-Org/Qwen-Image-2.1",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+   "repo": "Comfy-Org/Qwen-Image-2.1",
+   "revision": "main",
+   "bytes": 9350798360,
+   "sha256": "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f",
+   "modelscope": {
+    "repo": "Comfy-Org/Qwen-Image-2.1",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "vae/qwen_image_2.1_vae_bf16.safetensors",
+   "repo": "Comfy-Org/Qwen-Image-2.1",
+   "revision": "main",
+   "bytes": 675509688,
+   "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9",
+   "modelscope": {
+    "repo": "Comfy-Org/Qwen-Image-2.1",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "text_encoder/config.json",
+   "repo": "Qwen/Qwen-Image-2.1-Turbo",
+   "revision": "main",
+   "bytes": 1542,
+   "sha256": "89050cba6b66c4f68f52305b54fc37efe28d95232246b94aa8dc0cfa36f3b734",
+   "modelscope": {
+    "repo": "Qwen/Qwen-Image-2.1-Turbo",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "processor/tokenizer.json",
+   "repo": "Qwen/Qwen-Image-2.1-Turbo",
+   "revision": "main",
+   "bytes": 11422650,
+   "sha256": "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506",
+   "modelscope": {
+    "repo": "Qwen/Qwen-Image-2.1-Turbo",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "processor/chat_template.jinja",
+   "repo": "Qwen/Qwen-Image-2.1-Turbo",
+   "revision": "main",
+   "bytes": 5292,
+   "sha256": "3636d0f0bd6bef02654cdffdc447b79cb2cef8ab02cc75267345946291a489e4",
+   "modelscope": {
+    "repo": "Qwen/Qwen-Image-2.1-Turbo",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "processor/processor_config.json",
+   "repo": "Qwen/Qwen-Image-2.1-Turbo",
+   "revision": "main",
+   "bytes": 1300,
+   "sha256": "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b",
+   "modelscope": {
+    "repo": "Qwen/Qwen-Image-2.1-Turbo",
+    "revision": "master"
+   }
+  },
+  {
+   "file": "processor/tokenizer_config.json",
+   "repo": "Qwen/Qwen-Image-2.1-Turbo",
+   "revision": "main",
+   "bytes": 705,
+   "sha256": "fd42a0b35a8d13cd473e88e310b50cbf1bccaa9eb60ed0fd873af5f8f0c59307",
+   "modelscope": {
+    "repo": "Qwen/Qwen-Image-2.1-Turbo",
+    "revision": "master"
+   }
+  }
+ ],
+ "parts": {
+  "text": {
+   "own": "freevideo_engine.image_gen.qwen_te_weights:load_text_encoder",
+   "weights": [
+    "text_encoders/qwen3vl_8b_int8_convrot.safetensors"
+   ]
+  },
+  "model": {
+   "own": "freevideo_engine.image_gen.qwen_weights:load_dit",
+   "weights": [
+    "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors"
+   ]
+  },
+  "decode": {
+   "own": "freevideo_engine.image_gen.qwen_weights:load_vae",
+   "weights": [
+    "vae/qwen_image_2.1_vae_bf16.safetensors"
+   ]
+  }
+ },
+ "names": [],
+ "sampling": {
+  "method": "flow-euler",
+  "steps": {
+   "usual": 8,
+   "least": 8,
+   "most": 8
+  },
+  "shift": null,
+  "guidance": null,
+  "negative": "none"
+ },
+ "does": {
+  "side": {
+   "multiple": 32,
+   "min": 256,
+   "max": 65472
+  },
+  "size": {
+   "usual": 1.048576,
+   "most": 16.777216,
+   "most_from_pictures": 4.3008,
+   "over": {
+    "area": 4300800,
+    "width": 4704,
+    "height": 4096
+   }
+  },
+  "takes": {
+   "references": 5
+  },
+  "ways": [
+   "mask",
+   "cast_view",
+   "loras"
+  ]
+ },
+ "words": "qwen",
+ "needs": {
+  "vendor": [
+   "nvidia",
+   "amd",
+   "apple"
+  ]
+ },
+ "room": [],
+ "feed": null,
+ "page": {
+  "place": 2,
+  "use": {
+   "en": "Fast images, up to 5 references",
+   "zh": "出图快，最多 5 张参考图"
+  },
+  "shares": true,
+  "first_for": [
+   "any",
+   "pose"
+  ]
+ }
+}

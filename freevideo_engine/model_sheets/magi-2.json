@@ -1,0 +1,138 @@
+{
+ "schema": 1,
+ "id": "magi-2",
+ "label": "MAGI-2",
+ "kind": "video",
+ "sound": true,
+ "program": "magi-2",
+ "license": {
+  "name": "MAGI Model Community License Agreement",
+  "url": "https://github.com/SandAI-org/MAGI-2/blob/bb7cae9e853ea0e598c585470ec6cc4bbeffaffe/LICENSE",
+  "consent": true,
+  "words": {
+   "en": "MAGI Model Community License Agreement",
+   "zh": "MAGI 模型社区许可协议"
+  },
+  "also": [
+   {
+    "of": "Qwen3.5 27B",
+    "name": "Apache 2.0",
+    "url": "https://www.apache.org/licenses/LICENSE-2.0"
+   },
+   {
+    "of": "Wan 2.2 VAE",
+    "name": "Apache 2.0",
+    "url": "https://www.apache.org/licenses/LICENSE-2.0"
+   },
+   {
+    "of": "EAR-VAE",
+    "name": "Apache 2.0",
+    "url": "https://www.apache.org/licenses/LICENSE-2.0"
+   }
+  ]
+ },
+ "files": "video_parts/magi-2.json",
+ "parts": {
+  "text": {
+   "own": "freevideo_engine.video_part:run",
+   "weights": [
+    "qwen3.5_27b_w4a8_int.safetensors"
+   ]
+  },
+  "model": {
+   "own": "freevideo_engine.video_part:run",
+   "weights": [
+    "magi2_qtip_2bit_layers5-34.safetensors"
+   ]
+  },
+  "decode": {
+   "own": "freevideo_engine.video_part:run",
+   "weights": [
+    "wan2.2_vae.safetensors",
+    "ear_vae.pyt"
+   ]
+  }
+ },
+ "names": [],
+ "sampling": {
+  "method": "unipc",
+  "steps": {
+   "usual": 8,
+   "least": 1,
+   "most": null
+  },
+  "shift": null,
+  "guidance": null,
+  "negative": "none"
+ },
+ "does": {
+  "side": {
+   "multiple": 16,
+   "min": 16,
+   "max": 16384
+  },
+  "size": {
+   "usual": 0.4375,
+   "most": 0.4375
+  },
+  "rates": [
+   {
+    "fps": 12.5,
+    "step": 4,
+    "plus": 3,
+    "least": 3,
+    "tail": 2
+   },
+   {
+    "fps": 25,
+    "step": 4,
+    "plus": 3,
+    "least": 3,
+    "tail": 3
+   }
+  ],
+  "seconds": {
+   "usual": 5.0
+  },
+  "takes": {
+   "first": 1,
+   "last": 0,
+   "middle": 0,
+   "references": 32
+  },
+  "references": {
+   "image": {
+    "most": 50
+   },
+   "video": {
+    "most": 10,
+    "least_seconds": 2.0,
+    "most_seconds": 30.0,
+    "all_seconds": 60.0,
+    "sound": false
+   },
+   "audio": {
+    "most": 10,
+    "least_seconds": 2.0,
+    "most_seconds": 30.0,
+    "all_seconds": 60.0,
+    "from_voice": true
+   }
+  },
+  "ways": []
+ },
+ "words": "magi2",
+ "needs": {
+  "vendor": [
+   "nvidia"
+  ],
+  "card_bytes": 7200000000.0,
+  "reads_disk": true,
+  "first_read": {
+   "weights": "magi2_qtip_2bit_layers5-34",
+   "gb": 134.4
+  }
+ },
+ "room": [],
+ "feed": null
+}

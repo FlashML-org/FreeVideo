@@ -73,11 +73,15 @@ def app_start(environ=None):
 
 
 # How a traceback ends when a module or one of its libraries could not be loaded: Python's own errors, the
-# OSError of a library loaded by its path (ctypes, PyTorch), and the model code's own folders missing (paths.add_vdn).
+# OSError of a library loaded by its path (ctypes, PyTorch; a PermissionError where another program has it), and the model
+# code's own folders missing (paths.add_vdn).
 _LAST_ERROR = re.compile(r'^(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception|Interrupt)\b.*$', re.MULTILINE)
-_IMPORT_ERROR = re.compile(r'(?:ModuleNotFoundError|ImportError)\b|OSError: .*(?:Error loading "|WinError 126\b|'
+_IMPORT_ERROR = re.compile(r'(?:ModuleNotFoundError|ImportError)\b|(?:OS|Permission|FileNotFound)Error: .*(?:Error loading "|WinError 126\b|'
                            r'cannot open shared object file)|RuntimeError: (?:(?:VDN|Patched Diffusers) dependency is missing|'
                            + INSTALL_UNREADABLE + ')')
+
+
+NO_RESULT = 'Kernel probe produced no valid result'         # doctor.py, for a check that ended before it could say anything itself
 
 
 def import_failed(row):
@@ -86,19 +90,42 @@ def import_failed(row):
     return bool(errors) and _IMPORT_ERROR.match(errors[-1]) is not None
 
 
+def ended_loading(row):
+    """A check that ended while Python or a library was still being loaded. probe.py says itself how a check ended, except where its
+    own imports did not get through."""
+    return import_failed(row) or (row.get('status') != 'complete' and row.get('error') == NO_RESULT
+                                  and 'Traceback (most recent call last)' in (row.get('stderr_tail') or ''))
+
+
+def file_held(row):
+    """A check that ended because another program had one of its files open, which is often over in seconds."""
+    from .failure_details import file_in_use
+    errors = _LAST_ERROR.findall(row.get('stderr_tail') or '') if ended_loading(row) else ()
+    return bool(errors) and file_in_use(errors[-1])
+
+
+def _may_be_over(row):
+    """A check that ended for what another program had at that moment: a file, or the memory of the card or the computer."""
+    said = (_LAST_ERROR.findall(row.get('stderr_tail') or '') or [''])[-1].lower() if ended_loading(row) else ''
+    return file_held(row) or _ended(row, FULL) or any(words in said for words in FULL)
+
+
 def _folder_refused(row):
     """A check that ended because a folder of the installation could not be read (paths.INSTALL_UNREADABLE)."""
     return row.get('status') != 'complete' and INSTALL_UNREADABLE in '%s\n%s' % (row.get('error'), row.get('stderr_tail'))
 
 
-def needs_recheck(receipt, environ=None):
+def needs_recheck(receipt, environ=None, asked=True):
     """Retry failed checks once after changing the installation or temporary view, and once per start of the app
     when they failed only because something could not be imported (the files may be there now) or were undecided;
-    in the same start too when a folder kept them out that can be read now (the person allowed the repair)."""
+    in the same start too when a folder kept them out that can be read now (the person allowed the repair), and, where someone
+    asked for a video (`asked`), when another program had a file or the memory they needed: it may have let go since."""
     rows = receipt['kernel_probes']
     if readiness(rows)['ready']:
         return False
     if receipt.get('view_root') != view_root(environ) or receipt.get('temp_root') != temp_root(environ):
+        return True
+    if asked and readiness([dict(row, status='complete') if _may_be_over(row) else row for row in rows])['ready']:
         return True
     return (readiness([dict(row, status='complete') if import_failed(row) or undecided(row) else row for row in rows])['ready']
             and (receipt.get('app_start') != app_start(environ) or any(map(_folder_refused, rows)) and model_code_readable()))
@@ -146,7 +173,7 @@ def repeat_when_idle(receipt, environ=None):
     """Whether the background repeats the checks: needs_recheck, or, once per start of the app and a few times in all,
     a kernel left out by an undecided check, or one that used to pass."""
     count = receipt.get('checks', 1)
-    return needs_recheck(receipt, environ) or (
+    return needs_recheck(receipt, environ, asked=False) or (
         type(count) is int and count < CHECKS_AT_MOST and receipt.get('app_start') != app_start(environ) and _open(receipt))
 
 
@@ -316,6 +343,18 @@ def _checked_backends(hardware, *, discovered=None, probe_missing=True, evidence
     if evidence is not None:
         evidence.update(kernel_receipt='matching', withheld=added)
     return discovered.intersection(checked['usable_attention_backends'])
+
+
+def asked_again(hardware, evidence=None, lease=None):
+    """The backends of new checks, for a request the saved ones would stop although what kept them out may be over (needs_recheck).
+    None when they stand, fail again, or another request has the card: then what is saved says why."""
+    receipt = matching_receipt(hardware)
+    if receipt is None or not needs_recheck(receipt):
+        return None
+    try:
+        return available_backends(hardware, evidence=evidence, lease=lease)
+    except (RuntimeError, BlockingIOError):
+        return None
 
 
 def fp8_implementation(system, scale_granularity, requested='auto'):

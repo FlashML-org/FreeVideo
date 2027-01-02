@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 
 from .monitoring import save
@@ -36,6 +37,45 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(chunk)
     return value.hexdigest()
+
+
+PROGRAMS_READ = 'programs-read.json'      # in the installation's launcher folder
+READ_AGAIN = 7 * 24 * 3600          # seconds after which a program is read whole once more, whatever it looks like
+_programs = {}                      # what this process read: one look at the icons asks twice for each
+
+
+def program_digest(engine, path, keep=True):
+    """digest() of a whole FreeVideo program, which every start needs of the one that runs and of the copy the icon opens: one that is still
+    the file it was is not read again for a week. Raises, like digest, where it cannot be read now. `keep`: may be written down."""
+    def looks():
+        held = Path(path).stat()
+        return [held.st_size, held.st_mtime_ns, held.st_ino]
+    record, name, seen, now = io_path(engine) / 'launcher' / PROGRAMS_READ, os.path.normcase(plain(path)), looks(), time.time()
+    try:
+        rows = json.loads(record.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        rows = {}
+    rows = rows if isinstance(rows, dict) else {}
+
+    def holds(row):
+        return (isinstance(row, dict) and row.get('looks') == seen and isinstance(row.get('sha256'), str) and len(row['sha256']) == 64
+                and isinstance(row.get('at'), (int, float)) and 0 <= now - row['at'] < READ_AGAIN)
+    row = next((row for row in (rows.get(name), _programs.get(name)) if holds(row)), None)
+    if row is None:
+        row = dict(looks=seen, sha256=digest(path), at=now)
+        if looks() != seen:
+            return row['sha256']        # written meanwhile
+        _programs[name] = row
+    else:
+        with Path(path).open('rb') as stream:
+            stream.read(1)
+    # (A folder whose name is not text, as Linux allows, cannot be written down.)
+    if keep and rows.get(name) != row and name.encode('utf-8', 'ignore').decode() == name:
+        try:
+            save(record, dict({other: kept for other, kept in rows.items() if os.path.exists(io_path(other))}, **{name: row}))
+        except OSError:
+            pass            # read whole again next time
+    return row['sha256']
 
 
 def _shell_folder(csidl, what):
@@ -72,13 +112,27 @@ def tell_windows(stage, path):
         for event, first, second in ((0x0001, stage, path),             # SHCNE_RENAMEITEM
                                      (0x0002, path, None),              # SHCNE_CREATE, when it never knew the first name
                                      (0x2000, path, None)):             # SHCNE_UPDATEITEM, when the same name starts another copy now
+            if stage == path and event != 0x2000: continue      # no new name: only what it starts is another
             call(event, here, plain_text(str(first)), second and plain_text(str(second)))
     except (OSError, AttributeError, ValueError):
         pass
 
 
-def write_link(path, target, arguments, working_directory, icon):
-    """Use IShellLinkW / IPersistFile, including Unicode and redirected desktops."""
+def start_instead(path, before, target):
+    """An icon or pinned copy that starts `before` starts `target` from now on. Its name, place, key and everything else stay as they are,
+    and a picture the person gave it too."""
+    write_link(path, target, None, Path(target).parent, target, before=before)
+    tell_windows(path, path)
+
+
+def same_file_name(one, other):
+    """Two ways Windows may write one path: with the variables of the system in it, in another case, with the long prefix."""
+    return os.path.normcase(plain_text(os.path.expandvars(str(one)))) == os.path.normcase(plain_text(os.path.expandvars(str(other))))
+
+
+def write_link(path, target, arguments, working_directory, icon, before=None):
+    """Use IShellLinkW / IPersistFile, including Unicode and redirected desktops. `before`: the link is there and starts that; it is
+    read first, and only what it starts is changed."""
     import ctypes as c
     class GUID(c.Structure):
         _fields_ = [('data', c.c_ubyte * 16)]
@@ -105,13 +159,21 @@ def write_link(path, target, arguments, working_directory, icon):
         cls = GUID('00021401-0000-0000-c000-000000000046')
         iid = GUID('000214f9-0000-0000-c000-000000000046')
         checked(ole.CoCreateInstance(c.byref(cls), None, 1, c.byref(iid), c.byref(link)))
-        method(link, 20, [c.c_wchar_p], str(target))
-        method(link, 11, [c.c_wchar_p], subprocess.list2cmdline(arguments))
-        method(link, 9, [c.c_wchar_p], str(working_directory))
-        method(link, 7, [c.c_wchar_p], 'FreeVideo')
-        method(link, 17, [c.c_wchar_p, c.c_int], str(icon), 0)
         persist_iid = GUID('0000010b-0000-0000-c000-000000000046')
         method(link, 0, [c.POINTER(GUID), c.POINTER(c.c_void_p)], c.byref(persist_iid), c.byref(persist))
+        picture = True
+        if before is not None:
+            method(persist, 5, [c.c_wchar_p, c.c_uint32], str(path), 2)  # Load, to be read and written
+            shown, number = c.create_unicode_buffer(32768), c.c_int()
+            method(link, 16, [c.c_wchar_p, c.c_int, c.POINTER(c.c_int)], shown, len(shown), c.byref(number))
+            picture = not shown.value or same_file_name(shown.value, before)
+        method(link, 20, [c.c_wchar_p], str(target))
+        method(link, 9, [c.c_wchar_p], str(working_directory))
+        if picture:
+            method(link, 17, [c.c_wchar_p, c.c_int], str(icon), 0)
+        if before is None:
+            method(link, 11, [c.c_wchar_p], subprocess.list2cmdline(arguments))
+            method(link, 7, [c.c_wchar_p], 'FreeVideo')
         method(persist, 6, [c.c_wchar_p, c.c_int], str(path), 1)
     finally:
         if persist: method(persist, 2, [])
@@ -180,10 +242,10 @@ def copies_folder(engine, fingerprint):
     return Path(os.path.abspath(launcher_root())) / 'application'
 
 
-def _complete(root, fingerprint, folder):
+def _complete(engine, root, fingerprint, folder, keep):
     """A launcher copy the shortcut can start; one this account cannot read is not."""
     try:
-        return (digest(root / 'FreeVideo.exe') == fingerprint
+        return (program_digest(engine, root / 'FreeVideo.exe', keep) == fingerprint
                 and (not folder or (root / '_internal').is_dir()))
     except OSError:
         return False
@@ -203,10 +265,10 @@ def launcher_target(engine, source, portable_root=None, *, prepare=True):
             from .launcher_update import current_build
             identity = current_build() or {}
             folder = identity.get('packaging') == 'onedir'
-            fingerprint = digest(executable)
+            fingerprint = program_digest(engine, executable, prepare)
             parent = io_path(copies_folder(engine, fingerprint))
             for root in [parent / fingerprint, *sorted(parent.glob(fingerprint + '-*'))]:
-                if _complete(root, fingerprint, folder):
+                if _complete(engine, root, fingerprint, folder, prepare):
                     target = Path(plain(root / 'FreeVideo.exe'))
                     return target, [], target
             if not prepare:
@@ -417,11 +479,11 @@ def linux_desktop_directory():
 
 def appimage_target(engine, appimage):
     """A copy of the AppImage for the menu entry, wherever the download itself later goes."""
-    fingerprint = digest(appimage)
+    fingerprint = program_digest(engine, appimage)
     parent = copies_folder(engine, fingerprint)
     for root in [parent / fingerprint, *sorted(parent.glob(fingerprint + '-*'))]:
         try:
-            if digest(root / APPIMAGE_NAME) == fingerprint and os.access(root / APPIMAGE_NAME, os.X_OK):
+            if program_digest(engine, root / APPIMAGE_NAME) == fingerprint and os.access(root / APPIMAGE_NAME, os.X_OK):
                 return root / APPIMAGE_NAME
         except OSError:
             continue
@@ -593,6 +655,10 @@ def create(engine, source, portable_root=None, *, asked=False):
                 _register_links(named, [], current)
                 return dict(status='present', path=str(path), target=str(named))
     target, arguments, icon = launcher_target(engine, source, portable_root)
+    shown = target, icon
+    if not arguments:
+        from .start_program import front
+        shown = (front(target),) * 2        # shows a window at once and opens that one. The Start menu and links never depend on it
     _register_links(target, arguments, current)
     # Each place on its own: a refused desktop must not cost the Start menu entry.
     try:
@@ -606,7 +672,7 @@ def create(engine, source, portable_root=None, *, asked=False):
             save(receipt, result)
         return dict(status='refused', say=_to_say.get(str(engine), ''), target=str(target), start_menu=menu)
     try:
-        desktop = _place(desktop_directory(), recorded, target, arguments, icon)
+        desktop = _place(desktop_directory(), recorded, shown[0], arguments, shown[1])
     except OSError as error:
         en, zh = _failure(error, ready)
         # With no Start menu entry either, the desktop is still tried at every start.

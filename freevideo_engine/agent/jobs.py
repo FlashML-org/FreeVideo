@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import spec as specs
 from . import schema, errors, assets, plugin_jobs, restart
-from .. import canvas_origin, canvas_words, editor_live, shared_file, slept
+from .. import canvas_origin, canvas_rewrite, canvas_words, card_wait, editor_live, shared_file, slept
 from .length import limit_decides_parts, record_assumed, single_frame_limit
 from ..chain_store import FORGET_AGAIN_SECONDS, FORGET_AT_ONCE
 from ..system import windows
@@ -153,6 +153,19 @@ def stopped_phase(progress):
     """The phase in a run's last progress message, as the engine names it (a word, never a sentence), or None."""
     return next((name for name in ((progress or {}).get('timing_phase'), (progress or {}).get('phase'))
                  if isinstance(name, str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', name)), None)
+
+
+def memory_stop(progress):
+    """Where a run stopped as its memory no longer fitted, as the engine's last message says it (at, step, total, kept, again),
+    for its card; None where it says nothing of it."""
+    said = (progress or {}).get('memory_stop')
+    if not isinstance(said, dict) or said.get('at') not in ('prompt', 'sample', 'decode'):
+        return None
+    value = {key: said[key] for key in ('step', 'total', 'kept') if type(said.get(key)) is int and 0 <= said[key] < 10000}
+    kept = progress.get('steps_kept')
+    if 'kept' not in value and type(kept) is int and 0 <= kept < 10000:
+        value['kept'] = kept
+    return dict(at=said['at'], **value, **(dict(again=True) if said.get('again') is True else {}))
 
 
 def own_texts(value, key=None):
@@ -798,6 +811,7 @@ class Jobs:
     takeovers = 0
     on_change = None
     paused = False
+    said_making = None      # when restart.MAKING was touched last, while a video is made
     _purge_again = None     # when to go on with the old records a start left (purge_records)
     holds = False
 
@@ -1035,8 +1049,9 @@ class Jobs:
         purged = self.purge_records(most=FORGET_AT_ONCE)
         for identity in purged:
             as_filed(self.jobs[identity])       # that wrote it
-        # Videos made, or waiting in their executor, when the process stopped: below they are read back, and the
-        # ones this restart interrupted continue by themselves afterwards.
+        # Videos made, or waiting in their executor, when the process stopped: below they are read back. The ones this
+        # restart interrupted continue by themselves afterwards, but for one that was being made as the computer itself began again: where
+        # making it takes the computer down, it would do so at every start, so it waits for the person ("Continue generating").
         # A page's video in parts is continued by the person, from the page or the task list.
         # Unless the person asked for the restart: then those go on too, once the page's own queue is back (kept_queue).
         from .. import kept_queue
@@ -1101,7 +1116,16 @@ class Jobs:
         if asked:
             self.stopped, self.settling = stopped, time.monotonic() + SETTLE_SECONDS
         else:
+            if restart.computer_went(self.directory):
+                for identity, since in stopped.items():
+                    row = self.jobs.get(identity)
+                    if since is not None and row is not None and row['status'] == 'interrupted' and isinstance(row.get('error'), dict):
+                        where = restart.was_at(self.directory, row, self.steps_there(row))
+                        if where:
+                            row['error'] = dict(row['error'], memory_stop=where)
+                stopped = {identity: since for identity, since in stopped.items() if since is None}
             self._go_on(stopped)
+        restart.made_to_the_end(self.directory)
         for row in self.jobs.values():
             if row.get('_restored'):
                 row.pop('_restored')
@@ -1213,6 +1237,35 @@ class Jobs:
         if asked:
             self.stopped = left         # only now: at no moment does one that goes on look as if it were over (unfinished)
         return on
+
+    def step_of(self, row):
+        """(job, the step it is at, how many) of a video made in one part, None where that is not known."""
+        try:
+            said = self.progress(row)
+            step = said.get('step') or {}
+            if (said.get('block') or {}).get('total', 1) == 1 and type(step.get('done')) is int and type(step.get('total')) is int:
+                return row['id'], min(step['total'], step['done'] + 1), step['total']
+        except Exception:  # noqa: BLE001 - it is then said without the step
+            pass
+        return None
+
+    def steps_there(self, row):
+        """Whether the same request would go on after finished steps: what the last run that was cut off left, and whole: a file
+        that was being written as the power went has its length and not its contents."""
+        from zipfile import is_zipfile      # as PyTorch writes them: the end of such a file says that it is all there
+        try:
+            if model := row['spec'].get('video_model'):
+                from .. import comfy_bridge, video_models, video_part
+                path = video_part.steps_file(comfy_bridge.installation_root(), video_models.row(model))
+                from safetensors import safe_open
+                with safe_open(path, 'np') as file:             # its table, and a length that goes with it; else it raises
+                    return bool(file.keys())
+            from ..interrupted_runs import last_run
+            from ..stopped_run import KEPT
+            run = last_run(self.port.output_root)
+            return run is not None and any(is_zipfile(run / 'video.artifacts' / name) for name in KEPT[:4])
+        except Exception:  # noqa: BLE001 - nothing is promised then
+            return False
 
     def _how_cut_off(self, row):
         """Of a video that a restart cut off: 'over' (how it ended is known), 'going' (it is under way again already) or 'later' (its
@@ -1349,6 +1402,8 @@ class Jobs:
 
     def close(self):
         self.leave_activity()
+        if getattr(self, 'owned', False):
+            restart.made_to_the_end(self.directory)
         if getattr(self, 'owned', False):
             # Another FreeVideo process (or a store made again in this one) may own the folder from now on.
             from .. import chain_lock
@@ -1586,7 +1641,7 @@ class Jobs:
         with self.lock:
             rows = [row for row in self.jobs.values() if row.get('session') != sid or row['status'] not in DONE]
             return json.dumps([rows, list(self.productions.records.values()),
-                               [record['card'] for record in self.cast.records.values()]], default=str)
+                               [record['card'] for record in (*self.cast.records.values(), *self.cast.binned.values())]], default=str)
 
     def forget_session(self, sid):
         """After its conversation is deleted: remove the finished jobs that ran in it, unless a film still names them.
@@ -2647,7 +2702,7 @@ class Jobs:
         if row['kind'] == plugin_jobs.KIND:
             return plugin_jobs.progress(row)
         return dict(phase=row.get('_phase') or ('running' if row['status'] == 'running' else 'queued'),
-                    **({'detail': row['_detail']} if row.get('_detail') else {}))
+                    **({'detail': row['_detail']} if row.get('_detail') else {}), **({'card_wait': {}} if row.get('_card_wait') else {}))
 
     def estimate(self, row):
         """The engine's own timing of the current phase, for a page that moves its bar between two messages
@@ -2801,6 +2856,16 @@ class Jobs:
             if row['status'] not in DONE and row.get('_activity') is None:
                 row['_activity'] = self.activity.begin(kind, task=row['id'], owner=self, device=device)
 
+    def holds_card(self, row, holds):
+        """A picture that waits for room has let the card go: work that asks the register may begin, and its own readings do not take
+        it for work under way. Its service makes the room when it begins again."""
+        if not holds:
+            self.release_gpu(row)
+            return
+        with self.lock:
+            if row['status'] not in DONE and row.get('_activity') is None:
+                row['_activity'] = self.activity.begin('image', task=row['id'], owner=self)
+
     def release_gpu(self, row):
         with self.lock:
             token = row.pop('_activity', None)
@@ -2823,8 +2888,21 @@ class Jobs:
         """
         dispatches = []
         generation_ahead, vlm_ahead, cards_taken = False, plugin_jobs.on_card(), False
+        # The video under way only waits for what other programs hold of the card: what needs less goes first, another video does not.
+        aside = card_wait.aside() and self.scheduler() is None
+        # The same of a picture: it has let the card go and begins again by itself. A video behind it keeps its turn.
+        picture_waits = False
         self.ticks += 1
-        for row in sorted(self.active(), key=turn_key):
+        active = sorted(self.active(), key=turn_key)
+        making = [row for row in active if row['kind'] == 'generate' and row['status'] in ('running', 'cancelling') and self.executor_for(row).local_gpu]
+        if making:
+            if self.said_making is None or time.monotonic() - self.said_making >= restart.SAID_SECONDS:
+                self.said_making = time.monotonic()
+                restart.say_making(self.directory, filter(None, map(self.step_of, making)))
+        elif self.said_making is not None:
+            self.said_making = None
+            restart.made_to_the_end(self.directory)
+        for row in active:
             try:
                 kind, status = row['kind'], row['status']
                 # A generation run by another executor (a remote server) is not on this computer's GPU.
@@ -2844,9 +2922,12 @@ class Jobs:
                     elif kind == plugin_jobs.KIND and not row.get('_dispatching'):
                         plugin_jobs.poll(self, row)
                     if row['status'] in ACTIVE:
-                        generation_ahead |= kind == 'generate' and local
+                        generation_ahead |= kind == 'generate' and local and not aside
+                        # One at a time: after each the picture reads again what is free, before the next one begins.
+                        waits = kind == 'image' and bool(row.get('_card_wait')) and card_wait.aside(kinds=('image',))
+                        picture_waits |= waits
                         # Music that is still fetching its model (an hour on a slow line) is not on the GPU yet.
-                        vlm_ahead |= kind in GPU_KINDS and row.get('_phase') != 'downloading' or plugin_jobs.on_card(row)
+                        vlm_ahead |= kind in GPU_KINDS and not waits and row.get('_phase') != 'downloading' or plugin_jobs.on_card(row)
                     continue
                 if self.parent_refused(row):
                     continue
@@ -2867,6 +2948,8 @@ class Jobs:
                     continue   # the video model is still arriving: it takes no turn, what is behind it goes ahead
                 if kind == 'generate' and not local:
                     pass   # its executor has its own queue: no local GPU turn to wait for
+                elif kind == 'generate' and (aside or picture_waits):
+                    continue
                 elif kind == 'generate':
                     scheduler = self.scheduler()
                     if (scheduler is None and generation_ahead or vlm_ahead
@@ -2882,7 +2965,7 @@ class Jobs:
                         continue
                 elif kind in GPU_KINDS or plugin_jobs.on_card(row):
                     chain_busy = self.runner_busy()
-                    video_busy = generation_ahead or chain_busy or self.activity.busy('video', exclude_owner=self)
+                    video_busy = not aside and (generation_ahead or chain_busy or self.activity.busy('video', exclude_owner=self))
                     image_busy = self.activity.busy('image', exclude_owner=self)
                     # Music or a split asked for in the editor is no task of this list. It gives way to a video; a picture or
                     # a rewrite that started beside it found the card held and failed.
@@ -3597,11 +3680,14 @@ class Jobs:
         if outcome['failed'] or not summary:
             error = executor.error(history, handle)
             try:
-                phase = stopped_phase(executor.progress(handle))
+                said = executor.progress(handle)
+                phase, stop = stopped_phase(said), memory_stop(said)
             except Exception:  # noqa: BLE001 - the end is recorded without it
-                phase = None
+                phase = stop = None
             if phase:
                 error = dict(error, phase=phase)
+            if stop:
+                error = dict(error, memory_stop=stop)
             self.finish(row, {'cancelled': 'cancelled', 'interrupted': 'interrupted'}.get(error['code'], 'failed'),
                         error=error)
             self.release_run(row)
@@ -3795,6 +3881,9 @@ class Jobs:
         failure.update({key: value for key, value in (('phase', phase), ('exception', errors.exception_name(message)), ('raised_at', reason.get('raised_at'))) if value})
         if isinstance(report_id, str) and re.fullmatch(r'[a-f0-9]{32}', report_id):
             failure['report_id'] = report_id
+        stop = memory_stop(progress)
+        if stop:
+            failure['memory_stop'] = stop
         return failure
 
     # Local image generation ----------------------------------------------------------------------------
@@ -3941,6 +4030,8 @@ class Jobs:
         phase = state.get('phase')
         if phase in ('queued', 'starting', 'progress', 'cancelling'):
             row['_phase'] = state.get('stage') if phase == 'progress' else phase
+            row['_card_wait'] = phase == 'queued' and state.get('queued_behind') == 'card'      # it goes on by itself (card_wait)
+            self.holds_card(row, not row['_card_wait'])
         elif phase == 'complete':
             relative = state['file']
             with open_picture(self.port.input_path(relative)) as picture:
@@ -3982,6 +4073,7 @@ class Jobs:
                     media.append(dict(file=self.media_file(row, spec['media'][role], role), role=role))
             for i, item in enumerate(spec['media'].get('references', []), 1):
                 media.append(dict(file=self.media_file(row, item, 'reference-%02d' % i), role='reference'))
+            media = canvas_rewrite.numbered((spec.get('metadata') or {}).get(canvas_rewrite.NOTE), media)
             value, action = dict(text=spec['text'], seconds=spec['seconds'], media=media), 'rewrite'
             origin = (spec.get('metadata') or {}).get('canvas_enhance')
             if isinstance(origin, dict) and isinstance(origin.get('picture'), dict):
@@ -4053,7 +4145,8 @@ class Jobs:
                             'output_tokens', 'decode_tokens_per_second')}
         if phase == 'complete':
             if row['kind'] == 'enhance':
-                result = dict(text=state.get('text'), timings=timings, **({'skills': state['skills']} if state.get('skills') else {}))
+                text = canvas_rewrite.back(state.get('text'), (row['spec'].get('metadata') or {}).get(canvas_rewrite.NOTE))
+                result = dict(text=text, timings=timings, **({'skills': state['skills']} if state.get('skills') else {}))
             else:
                 result = dict(answers=state.get('answers') or [], timings=timings)
             self.finish(row, 'succeeded', result=result)

@@ -33,7 +33,7 @@ def fill_first(frames, large):
 
 @torch.no_grad()
 def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, artifacts_dir=None, phase_callback=None,
-                   model_cache=None, output_size=None, device='cuda', large=(), **_decoder_options):
+                   model_cache=None, output_size=None, device='cuda', large=(), give_way=None, **_decoder_options):
     """features, grid: Features.take() of the fastest mode's Engine. Decoder placement options do not apply.
 
     large: Features.large, the patches of the first picture that may be drawn as an even square (dwd_head.filled).
@@ -53,7 +53,9 @@ def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, ar
     dwd_head.empty_cache(device)  # what sampling left cached is not the head's to count
     def progress(done, total, elapsed):
         print(json.dumps(dict(event='decode_progress', done=done, total=total, elapsed_seconds=elapsed)), flush=True)
-    frames, head = dwd_head.render(features, grid, adapter, torch.device(device), model_cache=model_cache, progress=progress)
+    frames, head = dwd_head.render(features, grid, adapter, torch.device(device), model_cache=model_cache, progress=progress,
+                                  give_way=give_way)
+    gave = {name: head.pop(name) for name in ('decode_gave_way', 'decode_memory') if name in head}
     fill_first(frames, large)
     del features
     gc.collect()
@@ -83,16 +85,14 @@ def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, ar
     if model_cache is not None:
         model_cache.put('audio_vae', audio_key, audio_vae)
     audio_vae.eval().requires_grad_(False)
-    audio_mean = torch.tensor(audio_vae.config.latents_mean, device=device).view(1, -1, 1)
-    audio_std = torch.tensor(audio_vae.config.latents_std, device=device).view(1, -1, 1)
     print(json.dumps({'event': 'decode_phase', 'phase': 'Decoding audio'}), flush=True)
-    audio = audio_vae.decode(audio_latents.to(device) * audio_std + audio_mean, return_dict=False)[0]
-    audio = audio.float().permute(1, 0, 2)[0].cpu()
+    from .decode_ahead import decode_sound, within_room
+    audio = within_room(lambda: decode_sound(audio_vae, audio_latents.to(device), device), device, give_way)
     rate = audio_vae.config.sampling_rate
     audio_level = {'audio_rms': float(audio.square().mean().sqrt()) if audio.numel() else 0.,
                    'audio_peak': float(audio.abs().max()) if audio.numel() else 0.,
                    'audio_samples': int(audio.shape[-1])}
-    del audio_vae, audio_mean, audio_std
+    del audio_vae
     gc.collect()
     dwd_head.empty_cache(device)
     audio_seconds = time.perf_counter() - audio_start
@@ -123,7 +123,7 @@ def pixels_to_file(features, grid, audio_latents, out_path, *, base, adapter, ar
     return {'vae_load_seconds': 0., 'video_decode_seconds': video_decode_seconds, 'pixel_head': head,
             'vae_linear_compute_cache': False, 'vae_compute_cache_preparation': None,
             'resident_vae_cache_hit': False, 'resident_audio_vae_cache_hit': audio_cache_hit,
-            'vae_preload_seconds': 0., **audio_level,
+            'vae_preload_seconds': 0., **audio_level, **gave,
             'audio_load_decode_seconds': audio_seconds, 'encode_seconds': time.perf_counter() - encode_started,
             'decoded_artifact_save_seconds': artifact_seconds, 'streamed_video_output': False,
             'streamed_vae_weights': False, 'vae_resident_blocks': 0, 'vae_compiled_blocks': 0,

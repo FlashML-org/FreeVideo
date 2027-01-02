@@ -536,6 +536,18 @@ def _check_said(row, key):
     return errors[-1] if errors else lines[-1]
 
 
+STOPPED_BY = ('Required linear kernel did not pass.', 'No attention backend passed.')
+
+
+def _check_reason(row):
+    """Why one kernel check failed, in one line. A check that ended before it could say anything itself has the reason in its output."""
+    from .kernel_capabilities import NO_RESULT
+    said = [_check_said(row, key) for key in ('error', 'stderr_tail', 'stdout_tail')]
+    if said[0] == NO_RESULT and (said[1] or said[2]):
+        del said[0]
+    return next(filter(None, said), None) or str(row.get('status', 'unknown'))
+
+
 def kernel_check_lines(rows, limit=6, width=240):
     """Why each failed GPU kernel check failed, one line each, after the error of a request that cannot start.
 
@@ -552,8 +564,7 @@ def kernel_check_lines(rows, limit=6, width=240):
         lines.append('No attention backend passed.')
     failed = [row for row in rows if row.get('status') != 'complete']
     for row in failed[:limit]:
-        text = next(filter(None, (_check_said(row, key) for key in ('error', 'stderr_tail', 'stdout_tail'))), None)
-        lines.append('%s: %s' % (row.get('backend', 'unknown'), (text or str(row.get('status', 'unknown')))[:width]))
+        lines.append('%s: %s' % (row.get('backend', 'unknown'), _check_reason(row)[:width]))
     if len(failed) > limit:
         lines.append('%d more failed checks are in the saved details.' % (len(failed) - limit))
     return ''.join('\n' + line for line in lines)
@@ -601,7 +612,7 @@ def kernel_check_report(clean, limit=12, width=300):
         item = dict(backend=said(row, 'backend'), status=said(row, 'status'))
         if row.get('status') != 'complete':
             item.update(error=said(row, 'error'), stderr=said(row, 'stderr_tail'))
-        item.update({key: row[key] for key in ('returncode', 'attempts', 'passed_before') if type(row.get(key)) in (int, bool)})
+        item.update({key: row[key] for key in ('returncode', 'attempts', 'loads', 'passed_before') if type(row.get(key)) in (int, bool)})
         if row.get('route') == 'compatible':
             item['route'] = 'compatible'
         checks.append({key: value for key, value in item.items() if value is not None})
@@ -648,17 +659,15 @@ def setup_command_failure(label, log, exit_code, report=None):
             probes = [row for row in probes if isinstance(row, dict)] if isinstance(probes, list) else []
             linear_ok = any(row.get('backend') == 'linear' and row.get('status') == 'complete' for row in probes)
             attention_ok = any(row.get('backend') not in (None, 'linear', 'linear-int8') and row.get('status') == 'complete' for row in probes)
-            if probes and not linear_ok:
-                lines.append('Required linear kernel did not pass.')
-            if probes and not attention_ok:
-                lines.append('No attention backend passed.')
-            for row in probes:
+            stopped = [line for line, ok in zip(STOPPED_BY, (linear_ok, attention_ok)) if probes and not ok]
+            for row in sorted(probes, key=lambda row: row.get('backend') != 'linear'):
                 # An optional backend failure is not the reason setup stopped
                 # when another attention backend passed.
                 if row.get('status') == 'complete' or (row.get('backend') != 'linear' and attention_ok):
                     continue
-                reason = row.get('error') or row.get('stderr_tail') or row.get('stdout_tail') or row.get('status', 'unknown')
-                lines.append('%s: %s' % (row.get('backend', 'unknown'), reason))
+                # Said first: a report that has to be shortened keeps its beginning.
+                lines.append('%s: %s' % (row.get('backend', 'unknown'), _check_reason(row)[:400]))
+            lines += stopped
             paths = report.get('paths', {})
             if isinstance(paths, dict):
                 for name, row in paths.items():
@@ -1088,6 +1097,12 @@ VC_RUNTIME_ARCH_NEXT = ('Windows found these files, but they are built for anoth
 # ARM64 binaries when the X64 Redistributable is installed on an ARM64 device." So on Windows on Arm it serves a native ARM64
 # Python and an x64 one alike, and the card never has to guess which one failed; the ARM64 package has no x64 files.
 VC_RUNTIME_PACKAGE = 'x64'
+
+
+def _a_gpu_check_passed(text):
+    """Whether the output of the failed GPU checks says that one of them passed: it loaded PyTorch, so the Visual C++ runtime is there,
+    and the one that did not load it had another reason."""
+    return 'Failed step: kernels (' in text and re.search(r'"backend": "[\w-]+",\s*"status": "complete"', text) is not None
 
 
 def vc_runtime_failure(text, zh=False):
@@ -1803,11 +1818,14 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
                     detail=_startup_cause(summary, zh) + '\n' + action, action='', kind='comfy-startup')
     # A file Windows refused to load is no GPU result: the app-control guidance below applies, and the
     # code the engine adds to the message makes it recognisable in any system language.
-    if ('Failed step: kernels (' in summary and not re.search(APPLICATION_CONTROL, summary) and not re.search(VC_RUNTIME, text)
+    if ('Failed step: kernels (' in summary and not re.search(APPLICATION_CONTROL, summary) and (_a_gpu_check_passed(text) or not re.search(VC_RUNTIME, text))
             and not re.search(ORPHANED_PYTHON, summary) and not re.search(r'^Every download source failed for .*the network was unavailable$', summary, re.M)):
         # (A GPU check that failed because what it needed could not be downloaded is a network failure: guidance below.)
         detail = summary[summary.index('Failed step: kernels ('):]
         detail = detail.partition('\nRetained step log:')[0]
+        # On the card the sentence comes first and the check's own words after it.
+        step, *rest = detail.split('\n')
+        detail = '\n'.join([step, *sorted(rest, key=lambda line: line not in STOPPED_BY)])
         for pattern, words in GPU_CHECK_LINES:
             detail = re.sub(pattern, lambda found: fill(words[zh], found.groupdict()), detail)
         action = ('Open the details for the complete results. Send us the report and we\'ll tune FreeVideo for your device.',
@@ -2120,7 +2138,7 @@ def _launcher_failure(value, *, zh=False, other_disk=False, disk_name='', can_re
             or re.search(r'\[CUDA_CAPABILITY_UNKNOWN\] Could not determine the CUDA architecture of (.+?) \(SM', text)
         if named and named.group(1) and BELOW_COMPUTE_FLOOR.search(named.group(1)):
             text += '\n[CUDA_ARCH_UNSUPPORTED] %s (SMunknown; compute capability unknown; driver unknown)' % named.group(1)
-    vc_runtime = vc_runtime_failure(text, zh)
+    vc_runtime = None if _a_gpu_check_passed(text) else vc_runtime_failure(text, zh)
     if vc_runtime:
         return vc_runtime
     for pattern, kind, title, action in rules:

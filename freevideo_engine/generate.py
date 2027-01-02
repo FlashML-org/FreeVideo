@@ -100,8 +100,9 @@ PEAK_SHORTFALL_BYTES = 64 * 2**20
 
 
 def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_start=None,
-          minimum_available_bytes=None, ram_budget_is_estimate=False, paging_guard=None, metrics=None):
-    """metrics: where this worker writes how it ended, when its request does not say so itself.
+          minimum_available_bytes=None, ram_budget_is_estimate=False, paging_guard=None, metrics=None, host_grace=None):
+    """host_grace: a host_give.Grace where the worker may give locked memory back before a limit that was set by hand stops it.
+    metrics: where this worker writes how it ended, when its request does not say so itself.
     paging_guard: a paging_guard.PagingGuard for a run of the memory fallback, fed this worker's step events and
     the host's paging readings; it writes one paging_slow line when paging slows a step, and stops the run (PagingStop)
     when paging keeps it slow enough to take more than twice its time."""
@@ -186,7 +187,13 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
                         if 'ram_budget_warning' not in telemetry:
                             telemetry['ram_budget_warning'] = dict(pressure)
                             print(json.dumps(dict(event='ram_budget_warning', **pressure)), flush=True)
-                    if pressure['enforced_reasons']:
+                    graced = host_grace is not None and bool(pressure['enforced_reasons']) and host_grace.allows(pressure)
+                    if host_grace is not None:
+                        if not pressure['enforced_reasons']:
+                            host_grace.within()
+                        if host_grace.rows:
+                            telemetry['host_given'] = host_grace.rows
+                    if pressure['enforced_reasons'] and not graced:
                         detail = ''
                         if pressure.get('commit_available_bytes') is not None:
                             if pressure.get('physical_available_bytes') is not None:
@@ -266,6 +273,8 @@ def child(command, env, descriptor, log, *, ram_budget_bytes=None, gpu=None, on_
             error.telemetry = telemetry
             raise
         finally:
+            if host_grace is not None:
+                host_grace.close()
             cleanup_errors = []
             for name, observed, suffix in (('ram', memory, '.memory.json'), ('gpu', monitor, '.gpu.json')):
                 if observed is not None:
@@ -577,7 +586,21 @@ def automatic_profile(args, canvas, *, stage, evidence, descriptor=None, environ
                 offered = available_backends(hardware, probe_missing=False, evidence=kernels)
             except RuntimeError as error:
                 from .failure_details import with_kernel_check_lines
-                raise with_kernel_check_lines(error, hardware) from None
+                from .kernel_capabilities import asked_again
+                offered = None
+                if stage == 'before-encoding':
+                    # A request that is stopped now ends the check with it, which has the card: the handler of the request comes later.
+                    def interrupted(signum, frame):
+                        raise KeyboardInterrupt(f'Request interrupted by signal {signum}')
+                    previous = processes.termination_handler(interrupted)
+                    try:
+                        offered = asked_again(hardware, kernels, descriptor)
+                    finally:
+                        for number, handler in previous.items():
+                            signal.signal(number, handler)
+                if offered is None:
+                    raise with_kernel_check_lines(error, hardware) from None
+                kernels['checked_again'] = True
             row['attention_backends'] = dict(kernels, offered=sorted(offered))
             options.update(available_backends=offered, canvas=planning_canvas,
                 demonstrated_ram_bytes=demonstrated_local_ram(hardware, args, canvas))
@@ -795,6 +818,11 @@ def cache_receipts(report):
     return rows[:256]
 
 
+def encoded_in_smaller_blocks(encoding):
+    """Whether the text was read in smaller blocks than usual for want of video memory: its last digits may differ, so it is for this video alone."""
+    return any(isinstance(row, dict) and row.get('chunk') for row in (encoding.get('encoder_workspace') or [])[-1:])
+
+
 def encoder_size_mismatch(encoding):
     # Cache hits retain the checkpoint with the original request's metrics.
     checkpoint = encoding.get('checkpoint') or (encoding.get('cache_source_metrics') or {}).get('checkpoint') or {}
@@ -854,7 +882,10 @@ def run(args):
     try:
         return _run(args)
     except BaseException as error:
-        if not preexisting and not getattr(error, 'diagnostic_recorded', False):
+        # A run that goes on in its own folder and is refused before its report begins writes it too: who waits for the card reads there
+        # why it stopped. A report that is there stays.
+        new = not preexisting or getattr(args, 'resume_run', False) is True and not output.with_suffix('.request.json').exists()
+        if new and not getattr(error, 'diagnostic_recorded', False):
             from .diagnostic_resources import exception_details
             from .support_report import write as write_debug, code_identity
             planning = getattr(error, 'resource_planning', [])
@@ -1187,11 +1218,12 @@ def _run(args):
                        allocator_config=profile['allocator_config'], policy=profile)
     base_steps = requested_steps if requested_steps is not None else profile['engine'].get('steps', 8)
     from .step_grid import check_options
-    check_options(*(getattr(args, name, None) for name in ('shifts', 'renoise', 'step_cache', 'fast_mode', 'step_points')), steps=base_steps)
+    check_options(*(getattr(args, name, None) for name in ('shifts', 'renoise', 'step_cache', 'fast_mode', 'step_points')), steps=base_steps,
+                  step_rule=getattr(args, 'step_rule', None))
     if model_lora is not None and model_lora.get('heads'):
         from .interval_heads import check as check_heads
         check_heads(model_lora['heads'], steps=base_steps, points=getattr(args, 'step_points', None), renoise=getattr(args, 'renoise', None),
-                    step_cache=getattr(args, 'step_cache', None),
+                    step_cache=getattr(args, 'step_cache', None), step_rule=getattr(args, 'step_rule', None),
                     # Three second steps have levels of their own, unless they are asked to take the first pass's (two_pass.plan).
                     own_levels=not two_pass or upscale_work is None and (refine_steps != 3 or own_points))
     sparse = None
@@ -1457,6 +1489,7 @@ def _run(args):
             env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', PYTHONUNBUFFERED='1',
                        PYTORCH_ALLOC_CONF=allocator, PYTORCH_CUDA_ALLOC_CONF=allocator)
             env[LOCK_ENV] = str(descriptor)
+            prompt_budget = None
             condition = temporary / 'conditioning.pt'
             if first_pass_kept:
                 # The preview's own conditioning: the exact file its first pass used.
@@ -1616,8 +1649,11 @@ def _run(args):
                         'encoding': encoded, 'resources': report.get('encoding_resources'),
                         'prompt_characters': len(encoding['prompt'])})
                 report['encoding'] = json.loads(destination.with_suffix('.encoding.json').read_text(encoding='utf-8'))
+                if not cached and report['encoding'].get('held_budget'):
+                    # What Windows really left this video while its prompt was read; a saved encoding is from another time.
+                    prompt_budget = report['encoding']['held_budget']
                 report['encoder_process_exited_before_video'] = not bool(os.environ.get('FREEVIDEO_RESIDENT_SESSION'))
-                cacheable = not cached and not encoder_size_mismatch(report['encoding'])
+                cacheable = not cached and not encoder_size_mismatch(report['encoding']) and not encoded_in_smaller_blocks(report['encoding'])
                 if input_cache and cacheable:
                     try:
                         report['input_cache']['conditioning_saved'] = input_cache.put(conditioning_key, condition, report['encoding'])
@@ -1831,6 +1867,7 @@ def _run(args):
                                                               env.get('PYTHONPATH', ''))))
             def persist():
                 save(destination.with_suffix('.request.json'), report)
+            spoiled = []
             def went_wrong():
                 # Nothing of a calculation that went wrong is taken up again, by this request or by one that goes on
                 # in its folder: not its saved steps, nor a first pass it finished.
@@ -1838,6 +1875,7 @@ def _run(args):
                 discard(artifacts)
                 for name in ('refine-input.pt', 'refine-progress.pt'):
                     (artifacts / name).unlink(missing_ok=True)
+                spoiled.append(True)
             def launch(selected, attempt):
                 nonlocal preview_pass, resume_decode
                 selected_env = inference_environment(engine_env, selected['inference_ram_budget_gb'] * 1e9)
@@ -1867,6 +1905,8 @@ def _run(args):
                     selected['engine'] = dict(selected['engine'], shifts=list(args.shifts))
                 if getattr(args, 'renoise', None):
                     selected['engine'] = dict(selected['engine'], renoise=args.renoise)
+                if getattr(args, 'step_rule', None):
+                    selected['engine'] = dict(selected['engine'], step_rule=args.step_rule)
                 if getattr(args, 'step_points', None):
                     selected['engine'] = dict(selected['engine'], step_points=list(args.step_points))
                 if sparse is not None:
@@ -1890,6 +1930,7 @@ def _run(args):
                     request['automatic_pass_cache'] and getattr(args, 'gpu_reserve_gib', None) is None)
                 request['gpu_capacity_bytes'] = min(hardware.vram_total,
                     int(args.vram_gib * 2**30) if args.vram_gib else hardware.vram_total)
+                request['gpu_uuid'] = getattr(hardware, 'gpu_uuid', None)
                 limit = selected.get('policy', {}).get('commit_gpu_limit_bytes')
                 if limit:
                     request['sampling_gpu_limit_bytes'] = limit
@@ -1911,6 +1952,19 @@ def _run(args):
                             first_policy['retry_clamped'] = clamped
                         request['first_pass_policy'] = first_policy
                         report['first_pass_policy'] = first_policy
+                from .held_budget import carried
+                kept = any(plan['engine'].get('resident_blocks') for plan in
+                           (selected, (request.get('first_pass_policy') or {}).get('profile') or selected))
+                # Blocks planned to stay on the card fill the budget it was planned with: under a lower limit they would run
+                # out first and cost a retry. What reading the prompt measured is then left to the steps to confirm.
+                # Nor where nothing follows an attempt that ran out: the last one always runs without it.
+                request['retries'] = getattr(args, 'resource_retries', 2) != 0
+                held = (carried(report['resource_attempts'], None if kept else prompt_budget)
+                        if hardware.system == 'Windows' and not args.profile and getattr(args, 'gpu_reserve_gib', None) is None
+                        and request['retries'] else None)
+                request.pop('held_budget', None)
+                if held is not None:
+                    request['held_budget'] = held
                 request.pop('group_trial', None)
                 if request['dynamic_gpu_budget']:
                     from . import group_trial
@@ -1918,6 +1972,7 @@ def _run(args):
                     trial = group_trial.planned(hardware.system, pass_policy['profile'], pass_policy['geometry'])
                     if trial is not None:
                         trial.update(group_trial.earlier(destination, pass_policy['geometry'], getattr(hardware, 'gpu_uuid', '')))
+                        trial['four_from_start'] = trial['four_from_start'] or group_trial.given_up(report.get('resource_attempts')) is not None
                         request['group_trial'] = trial
                         if trial['four_from_start'] and 'first_pass_policy' in request:
                             first_policy['profile'] = group_trial.start(first_policy['profile'])
@@ -1987,6 +2042,7 @@ def _run(args):
                                   if selected['engine'].get('prefetch') else None,
                                   'epoch': time.time()}), flush=True)
                 from .policy_fallback import taken_bytes
+                from .host_give import Grace
                 from .paging_guard import PagingGuard, PagingStop
                 fallback = report.get('memory_fallback') is not None or taken_bytes(selected) is not None
                 # A run that took other programs' memory by default (policy.memory_take) is watched too; stopped, it is
@@ -2004,7 +2060,9 @@ def _run(args):
                             getattr(args, 'ram_reserve_gib', None), trial=trial),
                         gpu=resource_identity['gpu']['uuid'],
                         on_start=lambda pid: attach(history, attempt, pid, phase='video'),
-                        paging_guard=PagingGuard(headroom=fallback or trial) if guarded else None)
+                        paging_guard=PagingGuard(headroom=fallback or trial) if guarded else None,
+                        # A trial measures what a video takes: it stays strict.
+                        host_grace=None if trial or ram_budget_is_estimate(args) else Grace(request['metrics']))
                 except BaseException as error:
                     if isinstance(error, PagingStop) and took is not None:
                         error.details['memory_take'] = took
@@ -2035,8 +2093,10 @@ def _run(args):
                 paths = [destination] + [destination.with_suffix('.engine.' + ext)
                          for ext in ('json','log','memory.json','gpu.json','gpu.csv')]
                 paths.append(destination.with_suffix('.sampling-memory.json'))
-                paths += [artifacts/name for name in ('latents.pt','refine-input.pt','refine-progress.pt','rgb.npy','audio.npy','audio.wav','video.json')]
+                paths += [artifacts/name for name in ('latents.pt','refine-input.pt','refine-progress.pt','rgb.npy','audio.npy','audio.wav','video.json',
+                                                      'kept.engine.json','kept.video.json')]
                 from .file_ops import retain
+                from .stopped_run import receipt_of
                 for path in paths:
                     if path.exists():
                         retain(path, retained / path.name)
@@ -2053,13 +2113,10 @@ def _run(args):
                 # retained latent checkpoint before switching to decode-only.
                 if resume_decode is None:
                     try:
-                        sample_metrics = retained / destination.with_suffix('.engine.json').name
-                        sampled = json.loads(sample_metrics.read_text(encoding='utf-8'))
                         from .decode_resume import completed_sampling
-                        if (completed_sampling(sampled)
-                                and (retained / 'latents.pt').is_file() and (retained / 'latents.pt').stat().st_size > 0):
-                            resume_decode = dict(latents=str(retained / 'latents.pt'),
-                                metrics=str(sample_metrics), request=str(retained / 'video.json'))
+                        receipt = receipt_of(retained, completed_sampling, destination)
+                        if (receipt and (retained / 'latents.pt').is_file() and (retained / 'latents.pt').stat().st_size > 0):
+                            resume_decode = dict(latents=str(retained / 'latents.pt'), metrics=str(receipt[0]), request=str(receipt[1]))
                     except (OSError, ValueError, TypeError):
                         pass  # Older/incomplete artifacts retain full-request recovery.
                 # A second-pass failure keeps its completed first pass. Later
@@ -2067,14 +2124,11 @@ def _run(args):
                 # its provenance and tensors again before loading it.
                 if resume_decode is None and (resume_refine is None or resume_refine.get('optional')):
                     try:
-                        sample_metrics = retained / destination.with_suffix('.engine.json').name
-                        sampled = json.loads(sample_metrics.read_text(encoding='utf-8'))
                         from .decode_resume import refine_checkpoint_complete
+                        receipt = receipt_of(retained, refine_checkpoint_complete, destination)
                         source = retained / 'refine-input.pt'
-                        if (refine_checkpoint_complete(sampled) and source.is_file() and source.stat().st_size > 0
-                                and (retained / 'video.json').is_file()):
-                            resume_refine = dict(input=str(source), metrics=str(sample_metrics),
-                                                 request=str(retained / 'video.json'))
+                        if receipt and source.is_file() and source.stat().st_size > 0 and receipt[1].is_file():
+                            resume_refine = dict(input=str(source), metrics=str(receipt[0]), request=str(receipt[1]))
                     except (OSError, ValueError, TypeError):
                         pass
                 # Refinement steps a failed attempt finished are kept too; a later
@@ -2095,6 +2149,7 @@ def _run(args):
                     # As the files (went_wrong): nothing an earlier attempt kept is taken up again either. A first pass
                     # from an earlier video of its own (a preview's) stays.
                     resume_decode = resume_refine = None
+                    spoiled.clear()
                 if decision.get('kernels_renewed'):
                     from .triton_compat import renew_for_retry
                     renew_for_retry(engine_env)
@@ -2141,7 +2196,15 @@ def _run(args):
                     archive=archive, report=report, persist=persist, on_retry=retry,
                     automatic=not args.profile or getattr(args, 'recover_placement', False),
                     max_retries=getattr(args, 'resource_retries', 2))
-            except Exception as error:
+            except BaseException as error:
+                if not spoiled:
+                    try:
+                        from .stopped_run import put_back
+                        put_back(artifacts, resume_decode, resume_refine)
+                    except OSError:
+                        pass    # the same request then begins further back
+                if not isinstance(error, Exception):
+                    raise
                 named = ran_out(report, planned_canvas(args, canvas), profile)
                 if named is None:
                     raise

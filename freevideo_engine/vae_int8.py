@@ -358,7 +358,8 @@ def tiles_of(canvas):
 def card_room(kept=None):
     """Bytes this process can still take on the card: what is free there and within the allocator's limit, and with `kept` (the
     resident models) within the budget of the request."""
-    free, total = torch.cuda.mem_get_info()
+    from . import room
+    free, total = room.says(torch=torch)
     allocated = torch.cuda.memory_allocated()
     limit = total * torch.cuda.get_per_process_memory_fraction()
     room = min(free + torch.cuda.memory_reserved() - allocated, limit - allocated)
@@ -464,6 +465,13 @@ class Int8Tiles(TileDecoder):
                 # Outside the handlers: the values of the failed pass are released first.
                 self.together = smaller
                 torch.cuda.empty_cache()
+
+    def fewer(self):
+        """Fewer tiles at once from the next clip on: the same pixels with less beside the weights. False where it is one already."""
+        if self.together is None or self.together <= 1:
+            return False
+        self.together = next(count for count in TOGETHER if count < self.together)
+        return True
 
     def _fitting(self, tiles):
         model = self.decoder

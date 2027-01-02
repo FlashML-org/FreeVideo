@@ -46,6 +46,9 @@ STEP_CACHE_OPTIONS = ('none', 'easycache-av', 'fbcache')  # the Step cache widge
 def step_cache_option(value):
     """Bridge keyword for the Step cache widget; a workflow without it, with 'none' or with a value that is
     not an option adds nothing. Workflows saved before the widget existed hold '' in its position."""
+    if isinstance(value, str) and value.startswith('plugin:'):
+        from .plugin_code import is_name        # a plugin's: whether it is there is asked by the bridge, which says so
+        return {'step_cache': value} if is_name(value) else {}
     return {'step_cache': value} if value in STEP_CACHE_OPTIONS and value != 'none' else {}
 
 
@@ -98,12 +101,14 @@ SET_KEY = 'freevideo_set'
 MODEL_KEY, LORA_KEY = 'freevideo_model', 'freevideo_model_lora'
 # False: that set leaves out the sparse attention the model brings. Not there: the engine uses it where it was measured.
 SPARSE_KEY = 'freevideo_model_sparse'
+# The plugin's file that takes each step of its sampling (plugin_code), where that set has one.
+RULE_KEY = 'freevideo_step_rule'
 # What was chosen and is not used for this video, {name, why} (levels.not_used), for its record on this computer.
 NOT_USED_KEY = 'freevideo_not_used'
 # What a page says of its request (accel_use.stamp takes both out): that it is refused rather than made without the acceleration it
 # names, and the id of the level the person set aside for this video.
 MUST_KEY, ASIDE_KEY = 'freevideo_set_must', 'freevideo_set_aside'
-GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY, ATTENTION_KEY, SET_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY, NOT_USED_KEY, MUST_KEY, ASIDE_KEY)
+GRAPH_ONLY_KEYS = (SHOWN_ESTIMATE_KEY, REQUESTED_LEVEL_KEY, ATTENTION_KEY, SET_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY, RULE_KEY, NOT_USED_KEY, MUST_KEY, ASIDE_KEY)
 
 
 def requested_level(prompt, node_id):
@@ -117,6 +122,13 @@ def chosen_attention(prompt, node_id):
     """The attention a request's graph carries (ATTENTION_KEY), '' for the engine's own choice."""
     node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
     value = (node.get('inputs') or {}).get(ATTENTION_KEY) if isinstance(node, dict) else None
+    return value if isinstance(value, str) else ''
+
+
+def chosen_rule(prompt, node_id):
+    """The step rule a request's graph carries (RULE_KEY), '' for the model's own sampling."""
+    node = prompt.get(str(node_id)) if isinstance(prompt, dict) else None
+    value = (node.get('inputs') or {}).get(RULE_KEY) if isinstance(node, dict) else None
     return value if isinstance(value, str) else ''
 
 
@@ -255,12 +267,12 @@ FIELDS = ('text', 'width', 'height', 'seconds', 'seed', 'first', 'last', 'refere
           'continue_from', 'frames', 'first_frame_reference', 'voice_reference', 'hide_tail', 'step_cache',
           'upscale_factor', 'allow_empty_prompt', 'chain', 'upscale_from', 'upscale_to', 'fast_mode',
           'shown_estimate', 'not_rewritten', 'requested_level', 'region_edit', 'attention', 'chosen_set',
-          'model', 'model_lora', 'model_sparse', 'not_used', 'video_model', 'video_options', 'fps')
+          'model', 'model_lora', 'model_sparse', 'not_used', 'video_model', 'video_options', 'fps', 'step_rule')
 # Inputs added after parts were first saved for the engine: a request without one reads its default.
 LATER = {'upscale_from': '', 'upscale_to': '', 'fast_mode': 'none', 'shown_estimate': None, 'not_rewritten': False,
          'requested_level': None, 'region_edit': '', 'attention': '', 'chosen_set': '',
          'model': '', 'model_lora': '', 'model_sparse': None, 'not_used': None, 'video_model': '',
-         'video_options': None, 'fps': None}
+         'video_options': None, 'fps': None, 'step_rule': ''}
 
 
 NO_REDRAW_ON_MAC = 'Redrawing an area is not available on Mac yet'
@@ -319,7 +331,7 @@ def run(inputs, host):
     only names the work) attention (the attention chosen on the acceleration page, as tiers.attention reads it; '' for the
     engine's own choice), chosen_set (which choice of a set that was, '' for none), model and model_lora (the names of that
     set's model and its acceleration LoRA, '' for the installation's own model) and model_sparse (False: without the sparse
-    attention that model brings). Returns dict(output, report, measured, summary, relative, output_root, reused)."""
+    attention that model brings) and step_rule (the plugin's file that takes each step of that set, '' for none). Returns dict(output, report, measured, summary, relative, output_root, reused)."""
     from . import accel_use, first_generation, setup_under_way
     first_generation.mark()             # a generation starts: Create stops offering its first-run example prompts
     if setup_under_way.wait(comfy_bridge.installation_root(), cancelled=lambda: host.cancel_requested(), publish=lambda row: host.publish(row)) and host.cancel_requested():
@@ -347,7 +359,7 @@ def run(inputs, host):
      voice_reference, hide_tail, step_cache, upscale_factor, allow_empty_prompt, chain, upscale_from,
      upscale_to, fast_mode, shown_estimate,
      not_rewritten, requested_level, region_edit, attention, chosen_set, model,
-     model_lora, model_sparse, not_used_of, *_) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
+     model_lora, model_sparse, not_used_of, _, _, _, step_rule, *_) = (inputs.get(key, LATER[key]) if key in LATER else inputs[key] for key in FIELDS)
     requested_level, attention, chosen_set = accel_use.queued(requested_level, attention, chosen_set)
     from .comfy_continuation import optional_text
     upscale_from = optional_text(upscale_from)
@@ -598,6 +610,7 @@ def run(inputs, host):
                 **({'region_edit': region} if region is not None else {}),
                 **(step_cache_option(step_cache) if reason is None or not steps_chosen else {}),
                 **({'attention': attention} if attention and why is None else {}),
+                **({'step_rule': step_rule} if step_rule and why is None and reason is None else {}),
                 **({'model': model, 'model_lora': model_lora} if model and why is None else {}),
                 **({'model_sparse': False} if model and model_sparse is False and why is None else {}),
                 **({'chosen': named} if named[0] or named[1] else {}),
@@ -665,7 +678,8 @@ def run(inputs, host):
         cancelled = isinstance(error, KeyboardInterrupt) or type(error).__name__ in ('InterruptProcessingException', 'CancelledError')
         phase = 'cancelled' if cancelled else 'failed'
         host.publish({'label': 'Generation cancelled' if cancelled else 'Generation stopped',
-                      'phase': phase, 'overall': {'status': phase}})
+                      'phase': phase, 'overall': {'status': phase},
+                      **({'memory_stop': error.memory_stop} if not cancelled and isinstance(getattr(error, 'memory_stop', None), dict) else {})})
         raise
     host.publish({'label': 'Reused previous result' if result_reused[0] else 'Video saved', 'phase': 'complete',
                   **({'route_note': detailed_instead or summary['level_note']} if detailed_instead or summary.get('level_note') else {}),

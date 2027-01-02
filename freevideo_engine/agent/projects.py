@@ -573,6 +573,8 @@ class Projects:
             from ..dubbing import speech
             if not speech.sentences(value['text']):
                 raise _invalid('/text', 'words to read aloud', value['text'])
+        elif len(value['text']) > 2000:
+            raise _invalid('/text', 'at most 2000 characters with seconds', len(value['text']))
         elif 'clip_id' not in value['voice']['reference']:
             raise _invalid('/seconds', 'left out for the voice of a file', value['seconds'])
         with self.listen_lock:

@@ -47,17 +47,20 @@ class CosyVoice3Backend(Backend):
 
     def __init__(self, model_dir, device='cuda'):
         from .cosyvoice3.build import CosyVoice3
+        self.device = device
         self.model = CosyVoice3(model_dir, device=device)
 
     def synth(self, text, reference, reference_text, speed=1.0, instruction=None):
         if instruction:
-            samples = self.model.instruct(text, instruction, reference, speed=speed)
-        else:
-            samples = self.model.zero_shot(text, reference_text, reference, speed=speed)
-        return samples, self.sample_rate
+            return self._made(lambda: self.model.instruct(text, instruction, reference, speed=speed))
+        return self._made(lambda: self.model.zero_shot(text, reference_text, reference, speed=speed))
+
+    def _made(self, run):
+        from ..card_again import again
+        return again(run, self.device), self.sample_rate
 
     def say(self, text, reference, speed=1.0, manner=''):
-        return self.model.instruct(text, manner, reference, speed=speed), self.sample_rate
+        return self._made(lambda: self.model.instruct(text, manner, reference, speed=speed))
 
     def look_once(self):
         """The recording is read once and kept: a text is said in many parts, all in the one voice."""

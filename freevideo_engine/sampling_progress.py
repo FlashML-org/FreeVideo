@@ -56,6 +56,7 @@ class SamplingProgress:
         # When the current step entered its first layer. Input preparation and
         # model reacquisition before it are not layer time.
         self.first_layer_at = None
+        self.pace = None        # a callable: how slow it is at present, None where it is not (step_pressure)
 
     def _step_estimate(self):
         # The first step includes input preparation and kernel compilation. A
@@ -82,6 +83,9 @@ class SamplingProgress:
         now = self.clock()
         if 'step' in fields:
             fields['step'] += self.offset
+        slow = self.pace() if self.pace is not None and name != 'sampling_start' else None
+        if slow:
+            fields['pace'] = slow
         self.emit(dict(event=name, total=self.total, completed_steps=self.offset + len(self.completed),
                        uniform_remaining_steps=self.offset + self.steps == self.total,
                        elapsed_seconds=now-self.started,
@@ -212,6 +216,8 @@ def progress_message(event):
         result['step_elapsed_seconds'] = event.get('next_step_elapsed_seconds', 0.)
     if event.get('estimated_step_seconds') is not None:
         result['estimated_step_seconds'] = event['estimated_step_seconds']
+    if isinstance(event.get('pace'), dict) and done < total:
+        result['pace'] = event['pace']
     result['display_fraction'] = display_fraction
     result['estimated'] = estimated
     result['display_percent'] = round(100 * display_fraction, 1)

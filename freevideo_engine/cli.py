@@ -24,6 +24,22 @@ def whole_steps(text):
     return int(text)
 
 
+def step_cache(text):
+    """--step-cache: one of the engine's own, or the name of a plugin's file (plugin_code)."""
+    from .tiers import STEP_CACHES, step_cache_known
+    if not step_cache_known(text):
+        raise argparse.ArgumentTypeError('invalid choice: %r (choose from %s)' % (text, ', '.join(map(repr, STEP_CACHES[1:]))))
+    return text
+
+
+def step_rule(text):
+    """--step-rule: the name of a plugin's file (plugin_code)."""
+    from .plugin_code import is_name
+    if not is_name(text):
+        raise argparse.ArgumentTypeError('%r is no name of a plugin\'s file' % text[:80])
+    return text
+
+
 def resource_arguments(parser):
     parser.add_argument('--vram-gib', type=float, help='Nominal capacity, bounded by detected VRAM')
     parser.add_argument('--ram-gib', type=float, help='Nominal system RAM, bounded by detected RAM')
@@ -150,7 +166,7 @@ def main():
     generate.add_argument('--seed', type=int, default=2026090901)
     generate.add_argument('--two-pass', action=argparse.BooleanOptionalAction, default=True,
                           help='Sample a smaller canvas, upscale latents and refine (default: on; 8 + 3 steps)')
-    generate.add_argument('--step-cache', choices=('easycache-av', 'fbcache'),
+    generate.add_argument('--step-cache', type=step_cache, metavar='{easycache-av,fbcache}',
                           help='Approximate reuse between sampling steps (disabled by default)')
     generate.add_argument('--shifts', type=float, nargs=2, metavar=('VIDEO', 'AUDIO'),
                           help='Time shifts a LoRA for fewer steps was trained at (default: those of the model)')
@@ -158,6 +174,8 @@ def main():
                           help='Each step of the first pass, or of both, puts new noise on the finished picture, as a LoRA distilled that way needs (DMD, LCM)')
     generate.add_argument('--step-points', type=lambda text: tuple(map(float, text.split(','))), metavar='1,...,0',
                           help='Unshifted noise levels of the first pass a LoRA was distilled at, one more than there are steps (default: evenly spaced)')
+    generate.add_argument('--step-rule', type=step_rule, metavar='NAME',
+                          help='The file of a plugin that says how a pass goes from one noise level to the next (default: straight steps)')
     generate.add_argument('--made-for-steps', type=int, choices=range(1, 33), metavar='1..32',
                           help='First-pass steps an acceleration LoRA was made for: with that count two passes run (default: 8)')
     generate.add_argument('--any-first-pass', action='store_true',
@@ -252,6 +270,8 @@ def main():
         raise ValueError('Steps with new noise are not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.step_points:
         raise ValueError('Noise levels of its own are not available on Mac yet')
+    if sys.platform == 'darwin' and args.command == 'generate' and args.step_rule:
+        raise ValueError('The step rule of a plugin is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.own_points:
         raise ValueError('A second pass at the noise levels of the first is not available on Mac yet')
     if sys.platform == 'darwin' and args.command == 'generate' and args.any_first_pass:

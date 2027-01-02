@@ -1007,6 +1007,7 @@ class Controller:
         # The ComfyUI this launcher started that ran out its start wait without ever answering: its pid and when it
         # was created, so the next Connect stops that one process tree and no other program (_connect_comfy).
         self.unanswered_start = None
+        self.opened_server = None       # the server this launcher started, once it answered as FreeVideo
         self._exit_seen = None
         self.server_url = None
         self.server_address = None
@@ -1088,15 +1089,17 @@ class Controller:
                         # Even failure to start the bounded helper must not
                         # prevent the original process-tree cleanup.
                         pass
-                was_open = self.server.poll() is None and self.state.get('status') == 'open'
+                alive = self.server.poll() is None
+                was_open = alive and self.state.get('status') == 'open'
                 processes.stop(self.server, grace=0 if again else grace)
                 if was_open:
                     self._record_own_stop(self.server)
                 root = (self.selection or {}).get('root')
-                if root:
+                # One that ended by itself lists what waited at its next start, which may be ended before it did so.
+                if root and alive and self.server is self.opened_server:
                     from . import kept_queue
                     kept_queue.forget(root)
-                self.server = None
+                self.server = self.opened_server = None
                 self.server_address = None
                 self.unanswered_start = None
 
@@ -1306,8 +1309,8 @@ class Controller:
             self.selection = dict(root=found['files'], source=str(source), engine=str(engine),
                 python=kept_python(found['files'], engine, record.get('python') or values.get('python'), machine),
                 url=url, ready=True, lan_access=lan, lan_port=record.get('lan_port'), **(dict(lan_host=lan_host) if lan_host else {}))
-            from .desktop_runtime import matching_source
-            self.state = dict(status='ready', engine_update_available=not matching_source(self.source, source),
+            from .desktop_runtime import seems_matching
+            self.state = dict(status='ready', engine_update_available=not seems_matching(self.source, source),
                               selection=dict(self.selection))
             self.restore_terminal(engine)
             from .linux_bundle import appimage
@@ -1514,7 +1517,11 @@ class Controller:
         if self.owns_server() and self.server_url:
             announce_stop(self.server_url)
         url, again = self.server_url, bool(root and again)
+        ours = self.owns_server()
         self.stop_owned_server(again=again)
+        if root and ours and not again:
+            from . import kept_queue
+            kept_queue.forget_loops(root)
         if again and url:
             wait_unanswered(url)
         if self.cancelled.is_set():
@@ -1536,7 +1543,8 @@ class Controller:
         root = (self.selection or {}).get('root')
         if root:
             from . import kept_queue
-            kept_queue.give_up(root)
+            if kept_queue.give_up(root) and self.stop_reason == 'stop':
+                kept_queue.forget_loops(root)
 
     def tell_exit(self):
         """Before Exit ends an open FreeVideo: its pages say it was stopped here, as after Stop, not that it crashed. One that
@@ -1898,8 +1906,18 @@ class Controller:
 
     def _make_shortcut(self, selection, **asked):
         from .desktop_shortcut import create_after_install
-        return create_after_install(selection['engine'], selection['source'],
+        made = create_after_install(selection['engine'], selection['source'],
                                     portable_root=getattr(self, 'shortcut_root', None), **asked)
+        if not getattr(self, 'shortcut_root', None) and made.get('status') in ('created', 'present'):
+            from . import start_program
+            start_program.later(selection['engine'], selection['source'], lambda: self._icon_again(selection))
+        return made
+
+    def _icon_again(self, selection):
+        """What the icon starts has gone: it starts FreeVideo.exe itself again."""
+        from .desktop_shortcut import create_after_install
+        with self._shortcut_lock:
+            create_after_install(selection['engine'], selection['source'])
 
     def check_shortcut(self):
         """The window is there and no task runs: look after the icon a restore left for later, beside the window. A task that
@@ -2161,6 +2179,7 @@ class Controller:
                 selected, matched = self.selection, True
         if matched:
             self.attach_console(info)
+            self.opened_server = self.server
             self.stage('open', done=1, label='Ready')
             self.state = dict(self.state, status='open', url=page_url(url))
             if self.port_move is not None:
@@ -2385,6 +2404,7 @@ class Controller:
                                                     'Another program answered at the page address', check)
                 return self._connect_pages(moved=True, again=again)
             if not wrong_answer(info, token) and matches_server(info, selected['root'], selected['engine'], selected['source']):
+                self.opened_server = server
                 self.stage('open', done=1, label='Ready')
                 self.state = dict(self.state, status='open', url=page_url(url))
                 if self.port_move is not None:

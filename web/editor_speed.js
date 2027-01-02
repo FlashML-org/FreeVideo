@@ -1,6 +1,6 @@
 import {row, number, disabledReason} from './editor_adjust.js';
 import * as model from './editor_model.js';
-import {setSpeed, normalizeSpeed, percent, sourceFrames} from './editor_speed_model.js';
+import {setSpeed, normalizeSpeed, percent, sourceFrames, SLOWEST, FASTEST} from './editor_speed_model.js';
 
 const el = (tag, cls, text) => { const node = document.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; };
 let styles;
@@ -20,7 +20,7 @@ export function handleSpeedKey(event) {
 export function speedErrorText(error, t) {
     if (error?.code === 'speed_pending') return t('Speed can be adjusted after generation is complete.', '生成完成后可以调整速度。');
     if (error?.code === 'speed_locked') return t('This track is locked', '这条轨道已锁定');
-    if (error?.code === 'speed') return t('Enter a speed from 0.25× to 4×.', '请输入 0.25× 至 4× 的速度。');
+    if (error?.code === 'speed') return t('Enter a speed from 0.1× to 16×.', '请输入 0.1× 至 16× 的速度。');
     return null;
 }
 export function previewSpeed(media, clip, playing, sound = clip) {
@@ -52,18 +52,18 @@ export function renderSpeedBadge(host, clip, t) {
 export function createSpeedPanel(host, {state, t, onError = () => {}, context}) {
     const ready = loadStyles();
     const panel = el('div', 'fv-ed-speed-panel'), hint = el('p', 'fv-ed-speed-hint'); hint.setAttribute('role', 'status');
-    const speedNumber = number({min: .25, max: 4, step: .01, value: 1, label: t('Speed', '速度'),
+    const speedNumber = number({min: SLOWEST, max: FASTEST, step: .01, value: 1, label: t('Speed', '速度'),
         onChange: speed => apply({speed})});
     const input = speedNumber.input; input.className = 'fv-ed-speed-input';
     const commit = input.onchange;
-    // A speed outside 0.25–4× is set to the nearest limit and said so; text that is not a number is put back with the rule.
+    // A speed outside 0.1–16× is set to the nearest limit and said so; text that is not a number is put back with the rule.
     input.onchange = () => {
         const value = Number(input.value);
-        if (input.value === '' || !Number.isFinite(value)) { say(t('Enter a speed from 0.25× to 4×.', '请输入 0.25× 至 4× 的速度。')); commit(); return; }
-        if (value < .25 || value > 4) {
-            const limit = value < .25 ? .25 : 4;
+        if (input.value === '' || !Number.isFinite(value)) { say(t('Enter a speed from 0.1× to 16×.', '请输入 0.1× 至 16× 的速度。')); commit(); return; }
+        if (value < SLOWEST || value > FASTEST) {
+            const limit = value < SLOWEST ? SLOWEST : FASTEST;
             input.value = String(limit);
-            say(value < .25 ? t('The slowest is 0.25×; set to 0.25×.', '最慢 0.25×，已设为 0.25×。') : t('The fastest is 4×; set to 4×.', '最快 4×，已设为 4×。'));
+            say(value < SLOWEST ? t('The slowest is 0.1×; set to 0.1×.', '最慢 0.1×，已设为 0.1×。') : t('The fastest is 16×; set to 16×.', '最快 16×，已设为 16×。'));
         } else { say(''); input.value = String(normalizeSpeed(value)); }
         commit();
     };

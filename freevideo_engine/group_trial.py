@@ -15,10 +15,20 @@ NEWEST = 24         # saved videos looked at, newest first
 ENOUGH = 3          # of them of this size, with four heads
 AGAIN = 5           # videos of this size after which eight heads are tried again
 LARGEST = 4 << 20   # bytes of one record
+GIVEN_UP = 'over_budget', 'slower'      # what a pass says whose eight heads did not pay
 
 
 def rows(canvas):
     return sum(canvas.get(name) or 0 for name in ('video_tokens', 'reference_video_tokens', 'reference_audio_tokens'))
+
+
+def given_up(attempts):
+    """What a pass of this video said that was stopped after its eight heads had not paid, or None: only its failure is kept."""
+    for row in attempts or ():
+        held = ((row or {}).get('failure') or {}).get('held_up')
+        if isinstance(held, dict) and held.get('trial') in GIVEN_UP:
+            return held['trial']
+    return None
 
 
 def planned(system, profile, canvas):
@@ -62,6 +72,45 @@ def _seconds(report, part):
     return seconds if seconds > 0 else None
 
 
+def _records(output, canvas, card):
+    """(report, first pass) of this computer's newest videos of this size, newest first."""
+    folder = Path(output).parent.parent.parent
+    if folder.name != 'FreeVideo':
+        return
+    try:
+        records = sorted(((path.stat().st_mtime_ns, path) for path in folder.glob('*/*/video.request.json')), reverse=True)
+    except OSError:
+        return
+    for _, path in records[:NEWEST]:
+        try:
+            if path.stat().st_size > LARGEST:
+                continue
+            report = json.loads(path.read_bytes())
+            part = _pass(report, canvas, card)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if part is not None:
+            yield report, part
+
+
+def usual_seconds(output, canvas, card):
+    """Seconds a step of this size takes on this computer while it has the card's memory, or None without such a video."""
+    times = []
+    for report, part in _records(output, canvas, card):
+        try:
+            steps = part.get('step_seconds') or []
+            if (len(steps) < 2 or len(report.get('resource_attempts') or []) > 1 or report.get('slept_seconds')
+                    or (part.get('step_pressure') or {}).get('actions') or effective_step_cache(part)
+                    or (((report.get('video') or {}).get('device_memory') or {}).get('held_budget') or {}).get('observed')):
+                continue
+            times.append(median(steps[1:]))
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        if len(times) == ENOUGH:
+            break
+    return median(times) if times else None
+
+
 def earlier(output, canvas, card):
     """What this computer's newest videos of this size say: `four_head_seconds`, their seconds per step with four heads, None
     without one; and `four_from_start` where one of the last AGAIN found that eight do not pay here. Later they are tried again:
@@ -69,27 +118,17 @@ def earlier(output, canvas, card):
 
     `output` is the video being made, OUTPUT/FreeVideo/DAY/NAME/video.mp4; other places keep no such records.
     """
-    folder, times, results = Path(output).parent.parent.parent, [], []
-    if folder.name == 'FreeVideo':
+    times, results = [], []
+    for report, part in _records(output, canvas, card):
         try:
-            records = sorted(((path.stat().st_mtime_ns, path) for path in folder.glob('*/*/video.request.json')), reverse=True)
-        except OSError:
-            records = []
-        for _, path in records[:NEWEST]:
-            try:
-                if path.stat().st_size > LARGEST:
-                    continue
-                report = json.loads(path.read_bytes())
-                part = _pass(report, canvas, card)
-                if part is None:
-                    continue
-                results.append(((part.get('step_pressure') or {}).get('trial') or {}).get('result'))
-                seconds = _seconds(report, part)
-                times += [seconds] if seconds is not None else []
-            except (OSError, ValueError, TypeError, AttributeError, KeyError):
-                continue
+            result = given_up(report.get('resource_attempts')) or ((part.get('step_pressure') or {}).get('trial') or {}).get('result')
+            seconds = _seconds(report, part)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            continue
+        results.append(result)
+        times += [seconds] if seconds is not None else []
     return dict(four_head_seconds=median(times[:ENOUGH]) if times else None,
-                four_from_start=any(result in ('over_budget', 'slower') for result in results[:AGAIN]))
+                four_from_start=any(result in GIVEN_UP for result in results[:AGAIN]))
 
 
 def start(profile):

@@ -10,6 +10,7 @@ import time
 import traceback
 import types
 
+from . import start_times
 from .resident_process import serve
 
 
@@ -150,17 +151,17 @@ def main():
                 print(json.dumps({'event': 'worker_start', 'pid': os.getpid(), 'epoch': time.time(),
                                   'resident': True}), flush=True)
 
-            marked = started
+            marked, used = started, start_times.spent()
 
             def stage(name, **more):
-                nonlocal marked
+                nonlocal marked, used
                 # The video worker's start-up has no other timing: a cold first
                 # request spent 49 s here before the model began to load.
                 if module == 'freevideo_engine.worker':
-                    now = time.perf_counter()
+                    now, before, used = time.perf_counter(), used, start_times.spent()
                     # `seconds` counts from the start; `stage_seconds` is what this stage took.
                     print(json.dumps({'event': 'worker_stage', 'stage': name, 'seconds': now - started,
-                                      'stage_seconds': now - marked, 'epoch': time.time(), **more}), flush=True)
+                                      'stage_seconds': now - marked, 'epoch': time.time(), **start_times.since(before, used), **more}), flush=True)
                     marked = now
             metrics = None
             diagnostics = None
@@ -190,7 +191,8 @@ def main():
                     diagnostics.stage('worker_cuda_setup')
                 # An explicit benchmark cap belongs to its request. A cached
                 # process must not silently carry that cap into a later job.
-                torch.cuda.set_per_process_memory_fraction(1.)
+                from .room import allow
+                allow(None, torch=torch)
                 torch.cuda.reset_peak_memory_stats()
                 stage('cuda_setup')
                 from .processes import worker_signals
@@ -333,6 +335,12 @@ def main():
             return 1
 
     def after():
+        side = sys.modules.get('freevideo_engine.plugin_in_pass')
+        if side is not None and side.LEFT:
+            # A plugin's code failed in this process, or changed what holds for all of it: the next video gets a fresh one, and asks for it
+            # at any moment. First of all therefore, and nothing is put in order here that goes with the process.
+            sys.stdout.flush()
+            os._exit(0)
         while waiting:
             try:
                 waiting.pop()()

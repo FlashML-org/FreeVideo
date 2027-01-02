@@ -26,7 +26,8 @@ def frame_of(seconds, fps=FPS):
 
 def measurer(font):
     """Width of a line the way editor_text lays it out: per-character advances."""
-    return lambda text: sum(font.getlength(char) for char in text)
+    from .editor_text import advance
+    return lambda text: sum(advance(font, char) for char in text)
 
 
 def _join(parts):

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import plugin_environment, plugin_guard, plugin_rules, plugin_skills, plugin_video_kit, plugin_web_form, plugin_wording, plugin_workflows
+from . import plugin_accelerations, plugin_environment, plugin_guard, plugin_pieces, plugin_rules, plugin_skills, plugin_video_kit, plugin_web_form, plugin_wording, plugin_workflows
 from .plugin_registry import FIRST_VERSION
 
 # What a plugin's page module is given as `fv` (kept equal to app/src/plugins/api.ts by tests/test_plugin_dev.py):
@@ -59,7 +59,7 @@ PAGE = {
     'plugin': 'fv.plugin: {id, name, version} of this plugin',
 }
 ENGINE = {
-    'node': "api.node(name, label=, inputs=[{name, type, ...}], outputs=[...], run=fn, gpu=False): a card type; run(values) -> {output name: value}; types: text, number (optional min, max, step: with min and max the page draws a slider), boolean, choice (options=[...], at most 50), image/video/audio/file (a media file's path; run in the queue); mask (a grey picture; interface 2); color ('#rrggbb', needs a default; interface 2); time (seconds, or None when left empty; interface 2). Interface 2 (\"api\": 2 in plugin.json, which `new` writes for a node; interface 1 ignores these keys) also has, on a media input, optional=True (None when empty) or many={'min': 1, 'max': 8} (a list in the person's order), on a mask input of='<picture input>', and on a text output as='card'; a setting may have main=True (up to 3 shown on the card), when={'<choice or switch>': value or values} (needs a default, but for a file or a time; hidden ones reach run as their default), group, on a number unit, and on one number ring={'x': 'cx', 'y': 'cy'}: a circle the person drags on the picture, the number its radius in percent of the shorter side (min and max within 0 to 100), cx and cy two numbers from 0 to 100, its middle in percent of the width and the height; one output may be main=True (the card shows it); node(example='examples/x.jpg') is the card's picture before a run; node(category='look') is where people find it, by what they want to do: content (the things in the picture change: taken away, moved, swapped, redrawn), look (they stay, their look, frame or speed changes), sound (music too), text (subtitles and words), export, guide (references and control) (without one, or with another word: with the others); node(hint={'en': ..., 'zh': ...}) is one line under its name in lists, at most 80 characters; node(ask=fn) (interface 2) asks the prompt model on this computer one question before the run, which finds the answer as context.answer, a flat {name: words, number or true/false}, or None: always do something sensible with None. fn may return a list of two questions: the answer is then a list as long, None for the one without; node(again=True) lets a person have the same thing made another way: context.again (and given['again'] in ask) counts from 0, and an input named seed is moved on by itself; node(described='after') names the part of the answer that describes the whole picture after the edit: the person can read it and write their own, and run then finds theirs there (of two questions, in the first answer). context.described is what the person wrote, to be used as it is, or None where they wrote nothing. node(look=fn) (interface 2, a video-edit node with again=True): where the person's own agent is linked to the card, it looks at the video that was made; fn(given, answer) returns {'told': what the pictures show, 'questions': [{'text': a yes-or-no question, 'good': 'yes' or 'no', 'must': True or False}], 'at': [up to three shares of the length, 0 to 1]} or None; FreeVideo shows it the marked part before and after at these moments, and where a question that must be good is not, the node runs again with context.again one higher, three videos at most, and the best stays. fn(given) returns {'system': the rules, 'text': the question, 'pictures': [at most two input names]} or None; given has the settings, for a video the words it was made from, for a marked place True or False; with a second argument run(values, context) context.out is the folder media outputs go in, and the output value is the file's path in it (interface 2: image .png or .jpg, video .mp4, mask .png; an animated GIF or WebP is a file output with accept=['.gif', '.webp']). A label (the node's, a port's) is a string or {'en': ..., 'zh': ...} (en required: the page shows its own language, else en); a choice's options are strings or {'value': 'film', 'label': {'en': 'Film', 'zh': '胶片'}}; a file port needs accept=['.cube']; a text OUTPUT meant for the person (a note) may be {'en': ..., 'zh': ...} too, the page shows its own language. Media: there is no ffmpeg, use PyAV (copy a stream with add_stream_from_template to keep the sound). Models: declare them in plugin.json (model)",
+    'node': "api.node(name, label=, inputs=[{name, type, ...}], outputs=[...], run=fn, gpu=False): a card type; run(values) -> {output name: value}; types: text, number (optional min, max, step: with min and max the page draws a slider, except for a seed or more than 1000 steps, which are typed), boolean, choice (options=[...], at most 50), image/video/audio/file (a media file's path; run in the queue); mask (a grey picture; interface 2); color ('#rrggbb', needs a default; interface 2); time (seconds, or None when left empty; interface 2). Interface 2 (\"api\": 2 in plugin.json, which `new` writes for a node; interface 1 ignores these keys) also has, on a media input, optional=True (None when empty) or many={'min': 1, 'max': 8} (a list in the person's order), on a mask input of='<picture input>', and on a text output as='card'; a setting may have main=True (shown on the card, two sliders and two others at most; the rest, and a seed always, are under More settings), when={'<choice or switch>': value or values} (needs a default, but for a file or a time; hidden ones reach run as their default), group, on a number unit, and on one number ring={'x': 'cx', 'y': 'cy'}: a circle the person drags on the picture, the number its radius in percent of the shorter side (min and max within 0 to 100), cx and cy two numbers from 0 to 100, its middle in percent of the width and the height; one output may be main=True (the card shows it); node(example='examples/x.jpg') is the card's picture before a run; node(category='look') is where people find it, by what they want to do: content (the things in the picture change: taken away, moved, swapped, redrawn), look (they stay, their look, frame or speed changes), sound (music too), text (subtitles and words), export, guide (references and control) (without one, or with another word: with the others); node(hint={'en': ..., 'zh': ...}) is one line under its name in lists, at most 80 characters; node(ask=fn) (interface 2) asks the prompt model on this computer one question before the run, which finds the answer as context.answer, a flat {name: words, number or true/false}, or None: always do something sensible with None. fn may return a list of two questions: the answer is then a list as long, None for the one without; node(again=True) lets a person have the same thing made another way: context.again (and given['again'] in ask) counts from 0, and an input named seed is moved on by itself; node(described='after') names the part of the answer that describes the whole picture after the edit: the person can read it and write their own, and run then finds theirs there (of two questions, in the first answer). context.described is what the person wrote, to be used as it is, or None where they wrote nothing. node(look=fn) (interface 2, a video-edit node with again=True): where the person's own agent is linked to the card, it looks at the video that was made; fn(given, answer) returns {'told': what the pictures show, 'questions': [{'text': a yes-or-no question, 'good': 'yes' or 'no', 'must': True or False}], 'at': [up to three shares of the length, 0 to 1]} or None; FreeVideo shows it the marked part before and after at these moments, and where a question that must be good is not, the node runs again with context.again one higher, three videos at most, and the best stays. fn(given) returns {'system': the rules, 'text': the question, 'pictures': [at most two input names]} or None; given has the settings, for a video the words it was made from, for a marked place True or False; with a second argument run(values, context) context.out is the folder media outputs go in, and the output value is the file's path in it (interface 2: image .png or .jpg, video .mp4, mask .png; an animated GIF or WebP is a file output with accept=['.gif', '.webp']). A label (the node's, a port's) is a string or {'en': ..., 'zh': ...} (en required: the page shows its own language, else en); a choice's options are strings or {'value': 'film', 'label': {'en': 'Film', 'zh': '胶片'}}; a file port needs accept=['.cube']; a text OUTPUT meant for the person (a note) may be {'en': ..., 'zh': ...} too, the page shows its own language. Media: there is no ffmpeg, use PyAV (copy a stream with add_stream_from_template to keep the sound). Models: declare them in plugin.json (model)",
     'context': "run(values, context), interface 2: context.out (a pathlib.Path, the folder media outputs go in); context.progress(done / total): how far it is, 0 to 1; raise context.refuse({'en': ..., 'zh': ..., 'values'?: {...}}, next={'en': ..., 'zh': ...}, at='<input>'): what is wrong with what was given and how to put it right, as the card says it. A run the person stops is ended from outside: nothing to check for",
     'preview': "api.node(..., preview=fn) (api 2): the card's large picture with the settings as they are, drawn again while the person moves a slider; fn(values, context) gets the settings as run does, a picture or video as a numpy array height x width x 3 uint8 (a mask height x width; a sound or a file is None), and returns such an array; context.opacity['<input>'] is how opaque each pixel is (height x width, uint8), None where all of it is: where the run keeps that, return it as a fourth channel; the picture is made smaller first: multiply sizes in pixels by context.scale; the random numbers of random, numpy.random and torch start the same each time; no files, no network, no graphics card, no model. Within a tenth of a second it follows the slider, within 3 seconds it comes when the slider is let go; leave it out where that cannot be",
     'material': "api.material(id) -> Path: the work or file a person chose for this plugin with a pick node of its page (the id its on() was given), read only; PermissionError for any other",
@@ -77,7 +77,8 @@ MANIFEST = ('plugin.json: icon: "icon.png" (a square PNG of 16 to 512 px, or an 
             'author?, description?, kinds?: ["feature"|"setting"|"model"|"node"] (none for a plugin of workflows or skills alone), workflows? (fv plugin api workflow), skills? (fv plugin api skill), web: {entry: "web/index.js"}?, engine: {entry: "engine.py"}?, '
             'needs? {"<owner>/<name>": ">=1.0.0"} (other plugins it uses, installed with it), licence? (SPDX id, such as "MIT"), permissions?: ["network"|"files"|"commands"], domains?: [every host, with network], models?, fonts?, '
             'requires_freevideo? (">=' + FIRST_VERSION + '"), '
-            'requirements.txt for packages (never torch or the packages FreeVideo installs with a version)')
+            'requirements.txt for packages (never torch or the packages FreeVideo installs with a version); requirements?: "my_plugin/requirements.txt" names another file, '
+            'where the one at the top of the repository is for working on it, false: none')
 
 
 def api(name=None):
@@ -146,7 +147,7 @@ def _row(where, problem, fix):
     return dict(where=where, problem=problem, fix=fix)
 
 
-def _manifest(folder):
+def _manifest(folder, hints):
     rows = []
     path = folder / 'plugin.json'
     if not path.is_file() and not (folder / 'pyproject.toml').is_file():
@@ -163,7 +164,7 @@ def _manifest(folder):
         if isinstance(raw.get('id'), str) and not valid_id(raw['id']):
             rows.append(_row('plugin.json', 'id %r is not <owner>/<name>' % raw['id'], 'owner = your GitHub name, name = lower case letters, digits and -; e.g. "me/film-grain"'))
         if isinstance(raw.get('version'), str) and not re.fullmatch(r'\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?', raw['version']):
-            rows.append(_row('plugin.json', 'version %r is not x.y.z' % raw['version'], 'use 1.0.0'))
+            hints.append(_row('plugin.json', 'version %r is not x.y.z' % raw['version'], 'use 1.0.0'))
         if isinstance(raw.get('id'), str) and '/' not in raw['id'] and hasattr(host_, 'plugin_id') and not _official(folder):
             rows.append(_row('plugin.json', 'id %r has no owner; a bare name is read as freevideo/%s' % (raw['id'], raw['id']), 'use <owner>/<name>, the owner being the GitHub account that publishes it'))
         if type(raw.get('api')) is not int or raw['api'] not in (1, 2):
@@ -207,10 +208,17 @@ def _manifest(folder):
 
 
 def _requirements(folder):
-    rows = []
-    path = folder / 'requirements.txt'
-    if not path.is_file():
-        return rows
+    from . import plugin_requirements
+    rows, value = [], plugin_requirements.manifest_in(folder)
+    try:
+        named = plugin_requirements.named(value)
+    except ValueError as error:
+        return [_row('plugin.json', str(error), 'write "requirements": "my_plugin/requirements.txt", or false when it needs no packages')]
+    path = plugin_requirements.file_of(folder)
+    if path is None:
+        return [_row('plugin.json', 'requirements names %s, and there is no such file in the plugin' % named, 'put the file there, or correct the path')] if named and value.get('requirements') else rows
+    if path.name not in os.listdir(path.parent):        # Windows and macOS find it under another spelling too, and the plugin list does not take that
+        rows.append(_row(named, 'its name is written in other letters', 'rename it to %s' % named))
     for number, line in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
         text = line.split('#')[0].strip()
         if not text or text.startswith('-'):
@@ -219,7 +227,7 @@ def _requirements(folder):
         if not match:
             continue
         name = re.sub(r'[-_.]+', '-', match.group(1)).lower()
-        where = 'requirements.txt:%d' % number
+        where = '%s:%d' % (named, number)
         if name in plugin_rules.ENGINE_PACKAGES or name.startswith(plugin_rules.ENGINE_PREFIXES):
             rows.append(_row(where, '%s belongs to FreeVideo\'s engine' % name, 'delete the line; FreeVideo\'s own is used'))
         elif name in plugin_rules.CORE_PACKAGES and (match.group(2) or match.group(3)):
@@ -287,24 +295,26 @@ def _smoke_staged(folder, manifest, hints=None):
         "    host.load_all(); host.started(wait=True)\n"
         "    rows = [r for r in host.listing() if r['id'] == sys.argv[2]]\n"
         "    if rows and rows[0].get('state') == 'enabled' and sys.argv[2] in host._loaded:\n"
-        "        from freevideo_engine.plugin_dev import no_example, unnamed, refused_inputs\n"
+        "        from freevideo_engine.plugin_dev import long_examples, no_example, unnamed, refused_inputs\n"
         "        api = host._loaded[sys.argv[2]].api\n"
         "        rows[0]['adds'] = [kind for kind, given in (('node', api.nodes), ('route', api.routes), ('voice', api.dubbing)) if given]\n"
         "        rows[0]['refused'] = refused_inputs(api.nodes)\n"
         "        rows[0]['unnamed'] = unnamed(host._loaded[sys.argv[2]].api.nodes, host._loaded[sys.argv[2]].api.interface)\n"
         "        from freevideo_engine import plugin_wording\n"
         "        rows[0]['wording'] = plugin_wording.read(host._loaded[sys.argv[2]].api.nodes)\n"
+        "        rows[0]['long_examples'] = long_examples(host._loaded[sys.argv[2]].api.nodes)\n"
         "        rows[0]['no_example'] = no_example(sys.argv[2], host._loaded[sys.argv[2]].api.nodes)\n"
         "        rows[0]['left_out'] = host._loaded[sys.argv[2]].api._left_out\n"
         "        from freevideo_engine import plugin_workflows\n"
-        "        rows[0]['workflows'] = plugin_workflows.problems(folder / source.name, sys.argv[2], host._loaded[sys.argv[2]].api.nodes)[:12]\n"
-        "        rows[0]['draws'] = any(node.get('video_model') is not None for node in api.nodes.values())\n"
+        "        rows[0]['workflows'] = plugin_workflows.looked(folder / source.name, sys.argv[2], host._loaded[sys.argv[2]].api.nodes)\n"
+        "        rows[0]['pointed'] = api._pointed\n"
         "    last = (host.read_state().get(rows[0]['id'] if rows else '') or {}).get('last_error') if rows else None\n"
         "    print(json.dumps(dict(rows[0], detail=str((last or {}).get('error') or '').split(chr(10))[0][:300], lines=str((last or {}).get('error') or '').split(chr(10))[1:]) if rows else None, default=str))\n")
     # Read as the page's server reads it: in its own small environment, without PyTorch (page_environment).
     from . import page_environment, paths
     python = page_environment.python(paths.data_root(), borrowed=True) or sys.executable
-    most = 600 if (folder / 'requirements.txt').is_file() else 120      # its packages are installed on the way
+    from .plugin_requirements import file_of
+    most = 600 if file_of(folder) else 120      # its packages are installed on the way
     try:
         done = subprocess.run([str(python), '-c', code, str(folder), manifest['id'] if manifest else folder.name], capture_output=True, text=True, timeout=most,
                               cwd=str(Path(__file__).resolve().parent.parent), env=plugin_environment.for_plugin())
@@ -329,34 +339,32 @@ def _smoke_staged(folder, manifest, hints=None):
         fix = ('take it out: a plugin does not run pip or change torch and FreeVideo\'s own libraries' if row.get('reason') in ('core_blocked', 'core_changed') else
                'correct it: FreeVideo runs the file and its register(api) as it loads the plugin; fv plugin api node has what an input or output takes')
         return [_row(place[1] if place else 'load', 'stopped: %s%s' % (row.get('reason') or row.get('state'), ' (%s)' % row['detail'] if row.get('detail') else ''), fix)]
+    hints = [] if hints is None else hints
     kinds, adds = (manifest or {}).get('kinds') or [], row.get('adds')
     if (manifest or {}).get('engine_entry') and adds is not None:
         if not adds:
             return [_row(manifest['engine_entry'], 'adds nothing: it has no register(api), or that calls nothing', 'def register(api): with api.node(...) or api.route(...) in it')]
         if 'node' in kinds and 'node' not in adds:
-            return [_row(manifest['engine_entry'], 'declares kind "node" but registers no node', 'api.node(...) in register(api), or remove the kind')]
-        if hints is not None and 'node' in adds and 'node' not in kinds:
+            hints.append(_row(manifest['engine_entry'], 'declares kind "node" but registers no node', 'api.node(...) in register(api), or remove the kind'))
+        if 'node' in adds and 'node' not in kinds:
             hints.append(_row('plugin.json', 'kinds does not name what it adds: node', '"kinds": ["node"], with what else it adds'))
-    stops, pointed = row.get('wording') or ((), ())
-    if hints is not None:
-        hints += [_row(*found) for found in pointed]
-        hints += [_row('node %s' % node, problem % ', '.join(lost[kind][:8]), fix)
-                  for node, lost in (row.get('left_out') or {}).items() for kind, problem, fix in LEFT_OUT if lost.get(kind)]
+    broken, looks = row.get('workflows') or ((), ())
+    hints += [_row('names', 'node %s: no English and Chinese name for %s' % (node, ', '.join(names[:12])),
+                   "people see these on the card: label={'en': 'Colour', 'zh': '颜色'} for the node and each setting, and options=[{'value': 'white', "
+                   "'label': {'en': 'White', 'zh': '白色'}}] for each choice") for node, names in (row.get('unnamed') or {}).items()]
+    hints += [_row('node %s' % node, problem, fix) for node, problem, fix in row.get('pointed') or ()]
+    hints += [_row(*found) for found in [*(row.get('wording') or ()), *looks]]
+    hints += [_row('node %s' % node, problem % ', '.join(lost[kind][:8]), fix)
+              for node, lost in (row.get('left_out') or {}).items() for kind, problem, fix in LEFT_OUT if lost.get(kind)]
+    if row.get('long_examples'):
+        hints.append(_row('words', 'the placeholder of %s is longer than %d characters: a narrow box shows its start and …' % (', '.join(row['long_examples'][:12]), SHORT_EXAMPLE),
+                          'a few words, such as {"en": "Make the cup red", "zh": "把杯子改成红色"}'))
     held = isinstance(manifest, dict) and type(manifest.get('api')) is int and manifest['api'] > 1
-    if held and hints is not None and row.get('no_example'):
+    if held and row.get('no_example'):
         hints.append(_row('example', 'no example picture for %s' % ', '.join(row['no_example'][:12]),
                           "fv plugin try with example true saves a result as the picture and says its place; then api.node(..., example='<that place>'): "
                           'the card shows it before the first run'))
-    workflows = [_row(*found) for found in row.get('workflows') or ()]
-    if hints is not None and row.get('draws'):      # its picture needs the real model: until then it is tried without; publishing asks for it
-        later = [one for one in workflows if one['problem'] == plugin_workflows.NO_PICTURE]
-        hints += [dict(one, where='example') for one in later]
-        workflows = [one for one in workflows if one not in later]
-    return workflows + \
-        [_row('node %s' % node, problem, fix) for node, problem, fix in (row.get('refused') or [])[:5]] + \
-        [_row(*found) for found in stops] + [_row('names', 'node %s: no English and Chinese name for %s' % (node, ', '.join(names[:12])),
-                 "people see these on the card: label={'en': 'Colour', 'zh': '颜色'} for the node and each setting, and options=[{'value': 'white', "
-                 "'label': {'en': 'White', 'zh': '白色'}}] for each choice") for node, names in (row.get('unnamed') or {}).items()]
+    return [_row(*found) for found in broken[:12]] + [_row('node %s' % node, problem, fix) for node, problem, fix in (row.get('refused') or [])[:5]]
 
 
 def _preview_rows(folder):
@@ -405,13 +413,27 @@ def no_example(plugin_id, nodes):
             if any(port['type'] in ('image', 'video') for port in node['outputs']) and not host.node_example(plugin_id, name)]
 
 
+SHORT_EXAMPLE = 30      # characters of a placeholder that a box in two columns shows whole
+
+
+def long_examples(nodes):
+    """The settings whose placeholder a narrow box cannot show whole, each as node.setting."""
+    return ['%s.%s' % (name, port['name']) for name, node in nodes.items() for port in node['inputs']
+            if any(len(text) > SHORT_EXAMPLE for text in _texts(port.get('placeholder')))]
+
+
+def _texts(said):
+    return [text for text in (said.values() if isinstance(said, dict) else [said]) if isinstance(text, str)]
+
+
 def unnamed(nodes, interface=1):
     """{node: [what has no name in both English and Chinese]}: the node, its settings and their options; from interface 2 on
     also its media inputs and its outputs, which the card names (before, a media input was named by FreeVideo's own words).
     A name with no word in it (16:9, 4K, GIF) reads the same in every language."""
     def named(label):
         if isinstance(label, dict):
-            return bool(label.get('en')) and any(label.get(key) for key in ('zh', 'zh-Hans', 'zh-CN'))
+            # An English name in Chinese characters is the Chinese one, which stands where there is none (plugin_host._label).
+            return bool(label.get('en')) and not re.search('[\u4e00-\u9fff]', label['en']) and any(label.get(key) for key in ('zh', 'zh-Hans', 'zh-CN'))
         return not re.search(r'[a-z]{2}|[^\x00-\x7f]', str(label))
     out = {}
     for name, node in nodes.items():
@@ -520,30 +542,48 @@ def top_imports(folder, manifest):
     return rows
 
 
+def _raw(folder):
+    """plugin.json as it is written; {} when it cannot be read, which _manifest says."""
+    try:
+        value = json.loads((Path(folder) / 'plugin.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def check(folder, smoke=True, hints=None, words=True):
-    """Every problem found in the plugin folder, one short row each; [] when none. `hints`, a list when given, gets what
-    is only pointed out (it does not stop the plugin): what publishing would refuse in plugin.json, the licence, the fonts, the
-    requirements and the sizes (publishing), the page part reaching for a document, a second fill key, a number with no unit...
-    `words=False` leaves out the plugin's own name (plugin_wording): a plugin installed again is not refused for it."""
+    """What keeps the plugin from running or is not safe, one short row each; [] when there is nothing. `hints`, a list when given,
+    gets what is only pointed out and never stops it: a missing picture, name, language, description or example workflow, a
+    long name, what publishing would refuse (publishing), the page part reaching for a document, a number with no unit...
+    `words=False` leaves out the plugin's own name (plugin_wording)."""
     folder = Path(folder).resolve()
     if not folder.is_dir():
         return [_row(str(folder), 'not a folder', 'fv plugin new <folder>')]
-    rows, manifest = _manifest(folder)
+    asked, hints = hints is not None, [] if hints is None else hints
+    rows, manifest = _manifest(folder, hints)
     rows += _requirements(folder)
-    rows += _icon_rows(folder)
-    rows += _usage_rows(folder)
+    hints += _icon_rows(folder) + _usage_rows(folder)
+    rows += [_row(*found) for found in plugin_accelerations.problems(_raw(folder).get('accelerations'))[:12]]
+    rows += [_row(*found) for found in plugin_pieces.problems(folder, _raw(folder).get('schemes'), _raw(folder).get('permissions'), _raw(folder).get('version'))[:12]]
     if manifest and not smoke:       # with the plugin loaded they are looked at together with its nodes (_smoke_staged)
-        rows += [_row(*found) for found in plugin_workflows.problems(folder, manifest['id'])[:12]]
+        broken, looks = plugin_workflows.looked(folder, manifest['id'])
+        rows += [_row(*found) for found in broken[:12]]
+        hints += [_row(*found) for found in looks]
     if manifest:
-        rows += [_row(*found) for found in plugin_skills.problems(folder, plugin_skills.declared(folder))[:12]]
+        broken, looks = plugin_skills.looked(folder, plugin_skills.declared(folder))
+        rows += [_row(*found) for found in broken[:12]]
+        hints += [_row(*found) for found in looks]
     for problem in plugin_guard.scan(folder)[:5]:
         rows.append(_row('code', problem, 'remove it: plugins do not install packages or change core libraries'))
     rows += _page_calls(folder, manifest)
     rows += top_imports(folder, manifest)
     drawing, pointed = plugin_video_kit.problems(folder)      # a node that edits with FreeVideo's video model
     rows += [_row(*found) for found in drawing]
-    if hints is not None:
-        hints += publishing(folder) if manifest else []
+    if asked:
+        if manifest:
+            hints += publishing(folder)
+            if plugin_workflows.wanting(folder, manifest['kinds']) and not _official(folder):
+                hints.append(_row(*plugin_workflows.NONE))
         hints += [_row(*found) for found in plugin_workflows.hints(folder)]
         hints += _manifest_hints(folder, manifest) if manifest else []
         hints += _icon_hints(folder)
@@ -555,25 +595,22 @@ def check(folder, smoke=True, hints=None, words=True):
         hints += [_row(*found) for found in pointed]
     if manifest and words:
         chinese = next((value for key, value in (manifest.get('i18n') or {}).items() if key.lower() in ('zh', 'zh-hans', 'zh-cn')), {})
-        stops, pointed = plugin_wording.read({}, dict(en=manifest['name'], zh=chinese.get('name') or ''))
-        named = [_row(*found) for found in stops]
-        if hints is not None:
-            hints += [_row(*found) for found in pointed]
-    else:
-        named = []
+        hints += [_row(*found) for found in plugin_wording.read({}, dict(en=manifest['name'], zh=chinese.get('name') or ''))]
     if smoke and not rows:
         rows += _smoke(folder, manifest, hints)
         rows += page_rows(folder, manifest, hints)
-        if not rows:
-            rows += _preview_rows(folder)
-    return rows + named
+        if asked and not rows:
+            hints += _preview_rows(folder)
+    return rows
 
 
 # Every key of plugin.json that FreeVideo, publishing or the plugin list reads.
 KEYS = {'id', 'name', 'version', 'api', 'author', 'description', 'sentence', 'kinds', 'web', 'engine', 'i18n', 'usage', 'icon', 'highlights', 'models', 'fonts', 'files',
         'permissions', 'domains', 'licence', 'license', 'based_on', 'based-on', 'ported_from', 'ported-from', 'porter', 'requires_freevideo', 'requires-freevideo',
-        'homepage', 'issues', 'example_video', 'example-video', 'example_poster', 'example-poster', 'share', 'share_code', 'workflows', 'skills', 'needs'}
+        'homepage', 'issues', 'example_video', 'example-video', 'example_poster', 'example-poster', 'share', 'share_code', 'workflows', 'skills', 'needs', 'requirements',
+        'accelerations', 'schemes'}
 CHINESE = ('zh', 'zh-hans', 'zh-cn')
+BEFORE_REQUIREMENTS, READS_REQUIREMENTS = '0.9.2', '0.9.3'      # the last version that does not know the key "requirements", and the first that does
 
 
 def _manifest_hints(folder, manifest):
@@ -599,9 +636,15 @@ def _manifest_hints(folder, manifest):
         missing = [key for key in ('name', 'description') if not given(key)]
         if missing:
             hints.append(_row('words', 'no %s in %s' % (' and '.join(missing), language), 'in plugin.json, "i18n": {"%s": {%s}}' % (code, ', '.join('"%s": "..."' % key for key in missing))))
+    lines = raw.get('highlights')
+    if isinstance(lines, list) and len(registry.highlights_that_fit(lines)) < len(lines):
+        hints.append(_row('plugin.json', 'of the highlights only %d of %d are shown' % (len(registry.highlights_that_fit(lines)), len(lines)), PUBLISHING['bad_highlights'][1]))
     if isinstance(raw.get('description'), str) and len(raw['description'].strip()) > 200:
         hints.append(_row('plugin.json', 'the description has %d characters, and the plugin list shows 200' % len(raw['description'].strip()), 'one sentence; the steps go into usage'))
     wanted = raw.get('requires_freevideo') or raw.get('requires-freevideo')
+    if raw.get('requirements') is not None and (not wanted or registry.parse_range(wanted) is not None and registry.in_range(BEFORE_REQUIREMENTS, wanted)):
+        hints.append(_row('plugin.json', 'FreeVideo %s and before read the requirements.txt at the top whatever "requirements" says' % BEFORE_REQUIREMENTS,
+                          'write "requires_freevideo": ">=%s"' % READS_REQUIREMENTS))
     try:
         here = registry.current_product_version()
         if registry.parse_range(wanted) and not registry.in_range(here, wanted):
@@ -620,10 +663,11 @@ PUBLISHING = {
     'bad_fonts': (('fonts',), '"fonts": [{"file": "fonts/a.ttf", "licence": "OFL-1.1", "text": "fonts/OFL.txt"}]'),
     'bad_kinds': (('kinds',), '"kinds": those of "feature", "setting", "model", "node" that apply, each once'),
     'bad_highlights': (('highlights',), '"highlights": 1 to 3 lines of at most 16 Chinese characters or 32 letters, or take it out'),
-    'bad_workflows': (('workflows',), None),     # the check says each of them (plugin_workflows), and publishing() that there is none
+    'bad_workflows': (('workflows',), None),     # the check says each of them (plugin_workflows)
     'bad_needs': (('needs',), '"needs": {"<owner>/<name>": ">=1.0.0"}: one to 8 plugins of the list'),
     'bad_skills': (('skills',), None),           # the check says each of them (plugin_skills)
-    'bad_usage': (('usage',), None),             # a problem of its own already (_usage_rows)
+    'bad_usage': (('usage',), None),             # the check says it (_usage_rows)
+    'bad_version': (('version',), '"version": "1.0.0"'),
 }
 FONT_FIX = ('name each font under "fonts" in plugin.json with its licence and that licence\'s text in the folder; a font whose licence does not '
             'let it be passed on is taken out')
@@ -671,13 +715,13 @@ def publishing(folder):
                 keys = set(value) - {'id', 'name', 'version', 'licence', 'license', 'fonts', 'requires_freevideo'}
             if not keys:
                 break
-            value = {key: item for key, item in value.items() if key not in keys}
+            value = {key: item for key, item in value.items() if key not in keys} | ({'version': '1.0.0'} if 'version' in keys else {})
     if fields is None:
         return rows or [ODD]
     if registry.parse_range(fields['requires']) is None:
         say('plugin.json', 'requires_freevideo is not a range of versions', '"requires_freevideo": ">=%s"' % FIRST_VERSION)
     try:
-        files, sizes, links = _starting_files(folder, {row[key] for row in fields['fonts'] for key in ('file', 'text')})
+        files, sizes, links = _starting_files(folder, {row[key] for row in fields['fonts'] for key in ('file', 'text')}, _listed_packages(folder))
     except (OSError, RuntimeError):       # plugin_git's own are RuntimeErrors
         say('.', 'its files could not be listed', 'run the check again')
         return rows
@@ -704,9 +748,7 @@ def publishing(folder):
     for kind, name in fields['example'].items():
         if name not in going:
             say('plugin.json', 'the example %s it names is not among the files that go out' % kind, 'add that file, or take its name out')
-    if plugin_workflows.wanting(folder, fields['kinds']):
-        say(*plugin_workflows.NONE)
-    rows += _requirement_rows(files)
+    rows += _requirement_rows(files, _listed_packages(folder))
     return rows + _size_rows(folder, {name: sizes[name] for name in going}, fields['fonts'])
 
 
@@ -714,7 +756,18 @@ def _is_licence(name):
     return '/' not in name and name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING'))
 
 
-def _starting_files(folder, named):
+def _listed_packages(folder):
+    """The files whose packages the plugin list looks at: the one plugin.json names, else the two a folder may have at its top."""
+    from .plugin_requirements import manifest_in, named
+    value = manifest_in(folder)
+    try:
+        name = named(value)
+    except ValueError:
+        return ()
+    return (*([name] if name else ()), *(() if value.get('requirements') is not None else ('pyproject.toml',)))
+
+
+def _starting_files(folder, named, packages):
     """({path: bytes}, {path: bytes in all}, [paths of links]) of the files a publish starts from. Whole, up to the size it may have:
     a licence, a font and its text (`named`) and the requirements; of any other file the first bytes, which tell a font under
     another name. Only of ordinary files: reading a pipe would wait for ever."""
@@ -729,7 +782,7 @@ def _starting_files(folder, named):
                 links.append(name)
             elif stat.S_ISREG(found.st_mode):
                 most = plugin_fonts.MOST_BYTES if name in named or plugin_fonts.is_font(name) else \
-                    plugin_privacy.TEXT_LIMIT if _is_licence(name) or name in ('requirements.txt', 'pyproject.toml') else 3
+                    plugin_privacy.TEXT_LIMIT if _is_licence(name) or name in packages else 3
                 with open(path, 'rb') as file:
                     files[name] = file.read(most + 1)
                 sizes[name] = found.st_size
@@ -738,20 +791,21 @@ def _starting_files(folder, named):
     return files, sizes, links
 
 
-def _requirement_rows(files):
+def _requirement_rows(files, packages):
     """The packages the plugin list refuses, by its own rules (plugin_rules), but for those the check says itself (_requirements)."""
     rows = []
-    for name, lines in (('requirements.txt', str.splitlines), ('pyproject.toml', plugin_rules.pyproject_lines)):
+    for name in packages:
         if name not in files:
             continue
+        toml = name == 'pyproject.toml'
         try:
-            found = plugin_rules.scan_requirements(lines(files[name].decode('utf-8', 'replace')), name)
+            found = plugin_rules.scan_requirements((plugin_rules.pyproject_lines if toml else str.splitlines)(files[name].decode('utf-8', 'replace')), name)
         except (ValueError, TypeError, AttributeError):
             rows.append(_row(name, 'cannot be published: it cannot be read, so its packages cannot be checked', 'correct it, or take it out'))
             continue
-        rows += [_row('%s:%d' % (name, one['line']) if name == 'requirements.txt' else name, 'cannot be published: ' + one['sentence'],
+        rows += [_row('%s:%d' % (name, one['line']) if not toml else name, 'cannot be published: ' + one['sentence'],
                       'one package a line by its name, with versions if needed; one FreeVideo has without a version, or not at all')
-                 for one in found if name != 'requirements.txt' or one['code'] not in ('requirements_engine', 'requirements_core')]
+                 for one in found if toml or one['code'] not in ('requirements_engine', 'requirements_core')]
     return rows[:5]
 
 
@@ -983,10 +1037,11 @@ def page_rows(folder, manifest, hints=None):
     if not rows:
         registered = result['registered']
         kinds = manifest.get('kinds') or []
+        here = rows if not any(registered.values()) and not manifest.get('engine_entry') else hints if hints is not None else []      # all it has does nothing
         if 'setting' in kinds and not registered.get('settings'):
-            rows.append(_row(entry, 'declares kind "setting" but registers no setting', 'fv.settings.add([...]) or remove the kind'))
+            here.append(_row(entry, 'declares kind "setting" but registers no setting', 'fv.settings.add([...]) or remove the kind'))
         if 'feature' in kinds and not any(registered.get(group) for group in ('commands', 'cards', 'panels', 'menus', 'badge', 'drop', 'events', 'canvas')):
-            rows.append(_row(entry, 'declares kind "feature" but registers no command, card, panel or menu', 'add one (fv plugin api commands.add) or remove the kind'))
+            here.append(_row(entry, 'declares kind "feature" but registers no command, card, panel or menu', 'add one (fv plugin api commands.add) or remove the kind'))
     return rows
 
 

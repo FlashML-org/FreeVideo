@@ -25,6 +25,7 @@ from . import LINE_LIMIT, expand, image_download, image_model, image_pack, keep,
 from .. import model_repair, server_mode, slept
 from ..log_tail import last_error, tail as log_tail
 from ..disk_space import file_reason, ran_out
+from ..system import windows
 from .loras import ERRORS as LORA_ERRORS, NEEDS, resolve_selection
 
 
@@ -64,11 +65,12 @@ REMOVE_LEAST = 2 ** 30 // 10
 MOSS_GROUP = image_pack.MOSS_GROUP
 REPORT_LIMIT = 16
 # How many of the page's request ids are kept to give a request sent again its first job (admit).
-REQUESTS_KEPT = 64
+REQUESTS_KEPT = 4096
 # A point selection's picture stays this long after its last use, and at most this many at once.
 SEGMENT_KEEP = 900.
 SEGMENT_INPUTS = 8
 # A page's picture that no job here holds is taken for one of an ended job after this long.
+LATER_SECONDS = 60.          # by then what waits for a model has been read (later.py), or it is not there
 PAGE_UPLOAD_KEEP = 24 * 3600.
 WARM_LEVELS = ('light', 'full')
 # How long after registration a server starts loading its models (ComfyUI finishes starting meanwhile).
@@ -187,6 +189,10 @@ class AnyOf:
 
 class MemoryRanOut(RuntimeError):
     """A picture tried beyond its estimate was stopped because the computer itself ran short (MemoryWatch)."""
+
+
+class CardShort(Exception):
+    """A picture that has no room on the card although it takes the least it can: it waits in the line until there is room."""
 
 
 class MemoryWatch:
@@ -534,6 +540,8 @@ class Service:
         # The page's own id of each request it sent, to its job: a request sent again after the connection dropped
         # (the page did not hear the first answer) gets the same job instead of a second one. The newest REQUESTS_KEPT.
         self.request_jobs = OrderedDict()
+        self.held_elsewhere = set       # the uploads that wait for a model to come (later.py); it returns None while that is not known yet
+        self.line = None                # what is in the line, on the disk for the next start (kept_line.py)
         self.closed = False
         self.yielding = False
         self.worked = {}    # what was asked for: how it was made after tries that ran short (as_it_worked)
@@ -574,6 +582,7 @@ class Service:
         self.queue_thread = None
         self.queue_wake = threading.Event()
         self.finished = OrderedDict()
+        self.off_by_person = deque(maxlen=1000)     # the keys cancel() ended
         self.pack_installer = None
         self.h3_installer = None
         self.moss_installer = None
@@ -599,6 +608,12 @@ class Service:
     def _video_busy():
         from ..resident_process import OWNER
         return OWNER.active
+
+    def video_ahead(self, begun=True):
+        """Whether a picture gives way to a video: not to one that only waits for what other programs hold of the card. `begun`: False
+        for one that would begin now (card_wait.aside)."""
+        from ..card_wait import aside
+        return not aside(begun) and self.video_busy()
 
     def busy(self):
         return self._busy or self.segmenting
@@ -884,7 +899,7 @@ class Service:
             return problem
         from ..failure_details import image_pack_failure, image_pack_unexpected
         row = dict(state=value['state'], done=value.get('done', 0), total=value.get('total', 0),
-                   bytes_per_second=round(value.get('bytes_per_second', 0)),
+                   bytes_per_second=round(value.get('bytes_per_second', 0)), **({'offline': True} if value.get('offline') else {}),
                    **({'phase': 'verify', 'verify_done': value.get('verify_done'), 'verify_total': value.get('verify_total')}
                       if value.get('phase') == 'verify' else {}))
         if value['state'] == 'paused_for_generation':
@@ -909,6 +924,33 @@ class Service:
                                                 busy=self.video_busy, holder=self.lease_holder)
             setattr(self, attribute, installer)
         return installer
+
+    def pack_stands(self, model):
+        """How the download of a picture model stands: 'here', 'running', 'failed', 'missing' or 'stopped' by the person; None while another
+        program downloads, for which model it does not say; 'here' too for a model this computer does not run, which the request itself says."""
+        if model not in image_model.MODELS or model != image_model.QWEN and sys.platform == 'darwin':
+            return 'here'
+        engine_root, machine = self.installation()
+        with self.mutex:
+            state = self._pack_installer(model, machine['model_root'], engine_root).state()['state']
+        if state in ('running', 'queued', 'paused_for_generation'):
+            return 'running'
+        if self._pack_ready(model, machine['model_root']):
+            return 'here'
+        with self.mutex:
+            own = self._active_pack() is not None or self._waiting_packs()
+        if not own and self.pack_checked(image_pack.downloading, machine['model_root'], engine_root)[0]:
+            return None
+        return {'failed': 'failed', 'cancelled': 'stopped'}.get(state, 'missing')
+
+    def hands_over(self):
+        """Whether a request would be turned down at this moment, and taken in a while (admit)."""
+        with self.mutex:
+            return bool(self.segmenting or self.yielding and not self.yielding_idle)
+
+    def cancelled_pack(self, model=None):
+        """The model whose download 'cancel' stops."""
+        return model or self._active_pack() or next(iter(self._waiting_packs()), image_model.QWEN)
 
     def _pack_ready(self, model, root):
         """Not ready when its folder cannot be read safely either: the download then stops with the reason."""
@@ -1037,7 +1079,7 @@ class Service:
             target = {H3_GROUP: image_model.H3, MOSS_GROUP: image_model.MOSS}.get(group, image_model.QWEN)
             if action == 'cancel':
                 if model is None:
-                    target = self._active_pack() or next(iter(self._waiting_packs()), image_model.QWEN)
+                    target = self.cancelled_pack()
                 self._pack_installer(target, root, engine_root).cancel()
             elif self._pack_installer(target, root, engine_root).state()['state'] == 'paused_for_generation':
                 # Asked again while it waits for the card: the user wants the download now, beside whatever runs.
@@ -2016,7 +2058,7 @@ class Service:
         """The private_store tokens of the pictures a queued or running job, or a recent point selection, still reads."""
         from .. import private_store
         with self.mutex:
-            names = [name for kept in self.uploads.values() for name in kept] + list(self.segment_inputs)
+            names = [name for kept in self.uploads.values() for name in kept] + list(self.segment_inputs) + list(self.held_elsewhere() or ())
         return {found for found in map(private_store.classify, names) if found}
 
     def note_segment_input(self, name, now=None):
@@ -2051,8 +2093,11 @@ class Service:
                           if PAGE_UPLOAD.fullmatch(prefix + leaf) or DRAFT_NAME.fullmatch(prefix + leaf)]
             except OSError:
                 continue
+        elsewhere = self.held_elsewhere()
+        if elsewhere is None:
+            return 0
         with self.mutex:
-            held = {name for kept in self.uploads.values() for name in kept} | set(self.segment_inputs)
+            held = {name for kept in self.uploads.values() for name in kept} | set(self.segment_inputs) | elsewhere
         removed = 0
         for name in names:
             try:
@@ -2075,7 +2120,7 @@ class Service:
         with self.mutex:
             if self.closed:
                 raise ValueError('closed')
-            if self.yielding and not self.yielding_idle or self.video_busy():
+            if self.yielding and not self.yielding_idle or self.video_ahead(False):
                 raise ValueError('busy_video')
             if self.yielding or self.busy() or self.line_waits():
                 raise ValueError('busy')
@@ -2106,7 +2151,7 @@ class Service:
                     pass
                 for attempt in range(2):
                     with self.mutex:
-                        if self.closed or self.segment_stop.is_set() or self.yielding or self.video_busy():
+                        if self.closed or self.segment_stop.is_set() or self.yielding or self.video_ahead():
                             raise ValueError('busy_video')
                         session = self.segment_worker
                         if session is not None and session.process.poll() is not None:
@@ -2119,7 +2164,7 @@ class Service:
                     try:
                         session.send(action='generate', image=path, points=value['points'], path=output)
                         while True:
-                            if self.closed or self.segment_stop.is_set() or self.yielding or self.video_busy():
+                            if self.closed or self.segment_stop.is_set() or self.yielding or self.video_ahead():
                                 raise ValueError('busy_video')
                             if time.monotonic() >= deadline:
                                 raise ValueError('timeout')
@@ -2310,6 +2355,17 @@ class Service:
             raise
 
     def admit(self, action, value, page=False):
+        taken = self.take_in(action, value, page)
+        if self.line is not None:
+            self.line.write(taken['job'])
+        return taken
+
+    def off_the_line(self, key):
+        """Called with the lock held as a picture ends. What ends because FreeVideo is closing stays for the next start."""
+        if self.line is not None and not self.closed:
+            self.line.end(key)
+
+    def take_in(self, action, value, page):
         if action not in ('generate', 'compose'):
             raise ValueError('invalid_request')
         request = value.get('request') if isinstance(value, dict) else None
@@ -2327,13 +2383,15 @@ class Service:
         with self.mutex:
             if self.closed:
                 raise ValueError('closed')
+            if request is not None and request in self.request_jobs:
+                return dict(job=self.request_jobs[request])     # sent twice at once, by the page and by what waited for the model
             if self.segmenting:
                 raise ValueError('busy')
             # A worker that leaves only because it was idle: the picture waits in the line until it is gone.
             if self.yielding and not self.yielding_idle:
                 context.set_machine(self.last_machine)
                 raise FailureError(self.failed('busy_video', context, video_busy=True))
-            video = self.video_busy()
+            video = self.video_ahead(False)
             raw = deepcopy(value)
             paused = self.paused()
             held = paused and self.held_back(raw)
@@ -2348,6 +2406,9 @@ class Service:
             self.uploads[key] = [name for name in [*(raw.get('images') or []), raw.get('mask')] if isinstance(name, str)]
             if batch is not None:
                 self.batch_of[key] = batch
+            if self.line is not None:
+                from ..canvas_origin import DEVICE
+                self.line.add(key, action, raw, bool(DEVICE.get()))
             # A job that ended and was never read keeps its entry: past REPORT_LIMIT of those, the oldest one's
             # pictures go. A waiting or running job keeps its own however long the line is.
             live = {key, *(waiting_job['key'] for waiting_job in self.pending), self.key if self.busy() else key}
@@ -2364,8 +2425,9 @@ class Service:
                 self.begin(key, root, machine, prepared, context, dict(key=key, action=action, value=raw, context=context, page=page))
             if request is not None:
                 self.request_jobs[request] = key
-                while len(self.request_jobs) > REQUESTS_KEPT:
-                    self.request_jobs.popitem(last=False)
+                if len(self.request_jobs) > REQUESTS_KEPT:
+                    for old in [name for name, job in self.request_jobs.items() if job not in live][:len(self.request_jobs) - REQUESTS_KEPT]:
+                        del self.request_jobs[old]
             return dict(job=key)
 
     def prepare(self, action, value, context, *, waiting=False):
@@ -2726,6 +2788,7 @@ class Service:
         self.context = None
         from .. import job_record
         job_record.image(self.key, self.state, started_at=getattr(self, 'started_at', None))
+        self.off_the_line(self.key)
         self.batch_ended(self.key, self.state)
         # No worker has the job, so nothing reads its pictures any more.
         self.drop_uploads(self.key)
@@ -2738,6 +2801,7 @@ class Service:
         # Every way a waiting picture ends without running comes here: cancelled, failed, timed out, or closed.
         from .. import job_record
         job_record.image(pending['key'], state)
+        self.off_the_line(pending['key'])
         self.pending.remove(pending)
         for place, other in enumerate(self.pending, 1):
             other['state']['queue_position'] = place
@@ -2755,7 +2819,7 @@ class Service:
         if not self.pending:
             return False
         paused = self.paused() if paused is None else paused
-        return any(not (paused and self.held_back(row['value'])) for row in self.pending)
+        return any(not row.get('short') and not (paused and self.held_back(row['value'])) for row in self.pending)
 
     def wait_queued(self):
         from ..locking import sound_on_card
@@ -2769,10 +2833,11 @@ class Service:
                     self.discard_queued(dict(phase='cancelled'))
                     continue
                 paused = self.paused()
-                # The next one that may start: one the paused queue holds keeps its place and lets the others pass.
-                pending = next((row for row in self.pending if not (paused and self.held_back(row['value']))), None)
+                # The next one that may start: one the paused queue holds, or one that waits for room on the card, keeps its
+                # place and lets the others pass.
+                pending = next((row for row in self.pending if not row.get('short') and not (paused and self.held_back(row['value']))), None)
                 try:
-                    video = self.yielding or self.video_busy()
+                    video = self.yielding or self.video_ahead(False)
                 except Exception as error:
                     pending = pending or self.pending[0]
                     self.discard_queued(self.failed(classify_exception(error), pending['context'], error=error), pending)
@@ -2780,7 +2845,7 @@ class Service:
                 # Behind work for a film's sound every one of the line waits for that, not for a picture.
                 behind = 'video' if video and not self.yielding_idle else sound_on_card() or 'image'
                 for place, other in enumerate(self.pending, 1):
-                    other['state']['queued_behind'] = behind
+                    other['state']['queued_behind'] = 'card' if other.get('short') else behind
                     other['state']['queue_position'] = place
                     if paused and self.held_back(other['value']):
                         other['state']['held'] = True
@@ -2846,6 +2911,11 @@ class Service:
             return False
         row.update(lock=Path(root) / 'engine.lock', look_at=time.monotonic() + CARD_POLL, tries=row.get('tries', 0) + 1,
                    state=dict(phase='queued', queued_behind=sound_on_card() or 'image', queue_position=1))
+        self.first_in_line(row)
+        return True
+
+    def first_in_line(self, row):
+        """The picture under way goes back to the head of the line (mutex held)."""
         self.pending.insert(0, row)
         self.line_peak = max(self.line_peak, len(self.pending))
         for place, other in enumerate(self.pending, 1):
@@ -2853,7 +2923,69 @@ class Service:
         self.key = self.preview = self.context = None
         self.state, self._busy = {}, False
         self.watch_line(row)
+
+    def waits_for_room(self, short):
+        """Whether the picture under way, which ended for want of room on the card, waits for it in the line (mutex held). Its
+        worker has ended and the card is let go: what comes after it in the line, and a video, may use it meanwhile. It begins
+        again by itself, at the size asked for; the person can cancel it like any other in the line."""
+        row, self.asked = self.asked, None
+        if row is None or self.stop.is_set() or self.closed:
+            return False
+        from ..card_wait import Wait
+        context = row['context']
+        row.setdefault('wait', Wait((context.machine or {}).get('gpu_uuid'), 'image'))
+        row.update(short=True, state=dict(phase='queued', queued_behind='card', queue_position=1))
+        self.first_in_line(row)
+        thread = threading.Thread(target=self.look_for_room, args=(row, *short.args), name='freevideo-image-room', daemon=True)
+        try:
+            thread.start()
+        except Exception:  # noqa: BLE001 - the system gives no new thread just now: it is tried at once
+            row.pop('short', None)
         return True
+
+    def look_for_room(self, row, need):
+        from ..card_wait import AGAIN, CANCELLED
+        try:
+            ended = row['wait'].again(need=need, stopped=lambda: self.closed or row not in self.pending)
+        except Exception:  # noqa: BLE001 - starting it says what is wrong
+            logging.getLogger(__name__).warning('The card could not be watched for room', exc_info=True)
+            ended = None
+        if ended == CANCELLED:
+            return
+        with self.mutex:
+            row['context'].card_wait = row['wait'].record()
+            # Waiting is no help any more: this time it may be made smaller, and what then fails is said.
+            row['gives_way'] = ended != AGAIN
+            row.pop('short', None)
+            self.queue_wake.set()
+
+    @staticmethod
+    def others_hold(device, free=None):
+        """Whether another program, or other work of ours under way, holds so much of the card that waiting for it may help.
+        With the card to ourselves it would not: the picture takes less then, at once. ``free``: what the worker found free,
+        its own memory included, for a driver that does not say what each process holds."""
+        from ..card_wait import DESKTOP_BYTES
+        from ..steward import STEWARD
+        try:
+            room = STEWARD.room('image', device)[0]
+            if room.unknown:
+                return type(free) is int and room.total - free >= DESKTOP_BYTES
+            return (room.others + sum(row['bytes'] for row in room.held if not row['idle'] and row['name'] != 'image')) >= DESKTOP_BYTES
+        except Exception:  # noqa: BLE001 - no reading: nothing is known that waiting would help
+            return False
+
+    def short_of_card(self, value, row):
+        """Ends this try for a wait in the line: a real shortage of the card, that waiting may help. Not on a Mac, whose card is
+        the computer's memory, and not where the computer's own memory ran out."""
+        asked = self.asked
+        context = self.context
+        if (row.get('code') != 'no_memory' or row.get('memory') in ('host', 'ram') or asked is None or asked.get('gives_way')
+                or self.stop.is_set() or self.session_stop.is_set()
+                or (getattr(context, 'machine', None) or {}).get('device_backend') == 'mps'
+                or not self.others_hold((context.machine or {}).get('gpu_uuid'), row.get('free_bytes'))):
+            return
+        plan = getattr(context, 'plan', None)
+        raise CardShort(plan.get('need_bytes') if isinstance(plan, dict) else None)
 
     def memory_budget(self, machine):
         """Bound the driver query, without importing Torch or starting a worker."""
@@ -3021,7 +3153,7 @@ class Service:
         if code not in NO_REPORT:
             if video_busy is None:
                 try:
-                    video_busy = self.yielding or self.video_busy()
+                    video_busy = self.yielding or self.video_ahead()
                 except Exception:
                     video_busy = False
             if context.pack is None and context.machine.get('model_root'):
@@ -3124,7 +3256,7 @@ class Service:
 
     def keep_preview(self, row):
         """Keep the worker's newest step picture; the status row says which one it is, and `preview_image` returns it."""
-        from .step_preview import LIMIT
+        from ..sampling_preview import LIMIT
         step, total, width, height, data = (row.get(name) for name in ('step', 'total', 'width', 'height', 'jpeg'))
         if not (type(step) is int and type(total) is int and 1 <= step <= total <= 64
                 and type(width) is int and type(height) is int and 1 <= width <= 1024 and 1 <= height <= 1024
@@ -3199,7 +3331,8 @@ class Service:
         if not isinstance(names, list) or len(names) > H3_MAX_IMAGES + 1:
             raise ValueError('invalid_request')
         with self.mutex:
-            held = {name for kept in self.uploads.values() for name in kept}
+            elsewhere = self.held_elsewhere()
+            held = {name for kept in self.uploads.values() for name in kept} | (set(names) if elsewhere is None else elsewhere)
             self.remove_uploads([name for name in names if name not in held])
             drafts = [name for name in names if isinstance(name, str) and DRAFT_NAME.fullmatch(name) and name not in held]
         from .. import private_store
@@ -3213,13 +3346,28 @@ class Service:
             directory = self.input_directory()
         except (OSError, ValueError):
             return
+        held = self.held_elsewhere()
+        if held is None:
+            return              # the cleaning after a start takes them
         for name in names:
-            if isinstance(name, str) and PAGE_UPLOAD.fullmatch(name):
+            if isinstance(name, str) and PAGE_UPLOAD.fullmatch(name) and name not in held:
                 private_store.safe_remove(directory, name)
+
+    def at_work(self):
+        """Whether a picture is being made or is the next to be."""
+        with self.mutex:
+            return self.busy() or self.line_waits()
+
+    def called_off(self, key):
+        """Whether the person ended this one, not a video that needed the card."""
+        with self.mutex:
+            return key in self.off_by_person
 
     def cancel(self, key):
         with self.mutex:
             row = self.status(key)
+            if row['phase'] == 'queued' or key == self.key and self.busy():
+                self.off_by_person.append(key)
             if row['phase'] == 'queued':
                 mine = next(w for w in self.pending if secrets.compare_digest(key.encode('utf-8'), w['key'].encode('utf-8')))
                 self.discard_queued(dict(phase='cancelled'), mine)
@@ -3228,6 +3376,7 @@ class Service:
                 return row
             self.stop.set()
             self.state['phase'] = 'cancelling'
+            self.off_the_line(key)          # the worker hears of it between two steps: it does not come back if FreeVideo ends before
             return dict(phase='cancelling')
 
     # How long other work waits for the idle worker to take its model off the card. Ending the worker takes about as long.
@@ -3586,7 +3735,7 @@ class Service:
                 return
             from ..steward import STEWARD
             # Stops the idle compile and the warm-ups; refuses while a video runs.
-            STEWARD.make_room('image', video_busy=self.video_busy, busy='busy_video')
+            STEWARD.make_room('image', video_busy=self.video_ahead, busy='busy_video')
             per_request = server_mode.coresident()
             lock_path = Path(root) / 'engine.lock'
             with (contextlib.nullcontext(None) if per_request else runtime_lock(lock_path, inherit=False)) as descriptor:
@@ -3625,7 +3774,7 @@ class Service:
                         started_resident = True
                     if self.session_stop.is_set():
                         return
-                    if self.video_busy():
+                    if self.video_ahead():
                         raise BlockingIOError('busy_video')
                     def respawn():
                         nonlocal session
@@ -3791,6 +3940,9 @@ class Service:
         except TimeoutError as error:
             failure = 'timeout'
             failure_error = error
+        except CardShort as error:
+            failure = 'no_memory'
+            failure_error = error
         except MemoryRanOut as error:
             failure = 'no_memory'
             failure_error = error
@@ -3806,7 +3958,8 @@ class Service:
                 self.loading_full = False
                 self.session_stop.set()
                 if self._busy:
-                    if not (failure == 'busy_video' and self.state.get('phase') == 'starting' and self.back_in_line(root)):
+                    if not (failure == 'busy_video' and self.state.get('phase') == 'starting' and self.back_in_line(root)
+                            or isinstance(failure_error, CardShort) and self.waits_for_room(failure_error)):
                         self.end_unmade(failure, failure_error)
                         if kept_by is not None and self.state.get('phase') == 'failed':
                             self.state['lease_held_by'] = kept_by
@@ -3984,10 +4137,10 @@ class Service:
                 and not value.get('without_limit'))
 
     def past_the_limit(self, value, row):
-        """The same picture held to no limit of ours, once: at the size asked for, or where nothing smaller is left. What is
-        free on the card only says how fast a picture is made; where Windows can put the little that is over in the
-        computer's memory, the picture is slow but made. False when it was not our limit, or this was that try."""
-        if not self.our_limit(value, row) or self.stop.is_set() or self.session_stop.is_set():
+        """The same picture held to no limit of ours, once: at the size asked for, or where nothing smaller is left. False when it
+        was not our limit, or this was that try, and on Windows always: what is over the limit there goes into the computer's
+        memory, which no work of ours may do."""
+        if windows() or not self.our_limit(value, row) or self.stop.is_set() or self.session_stop.is_set():
             return False
         value['without_limit'] = True
         with self.mutex:
@@ -4379,6 +4532,7 @@ class Service:
                     deadline, silent_until = clock() + limit, None
                     continue
                 elif phase == 'error' and (last or self.keeps_size(value) and self.past_the_limit(value, row)
+                                           or self.least_way(value, row, context) or self.short_of_card(value, row)
                                            or self.shrink(value, row, context) or self.past_the_limit(value, row)):
                     # The same worker once more: past our limit, or the next size down.
                     session.send(action='generate', **value)
@@ -4454,6 +4608,8 @@ class Service:
                     self.show_idle()
                     from .. import job_record
                     job_record.image(self.key, result, started_at=getattr(self, 'started_at', None))
+                    if self.line is not None:
+                        self.line.end(self.key)             # it is made, also as FreeVideo closes
                     self.batch_ended(self.key, result)
                     self.context = None
                     # Remove the job's uploads now, not when the page next asks: a page that was stopped,
@@ -4470,6 +4626,14 @@ def stop_prestart_for_generation(server, video=None):
     if service is not None:
         return service.stop_for_generation(video=video)
     return None
+
+
+def refusal(error):
+    """What a page is told of a request that is not taken, `error` a ValueError of Service.admit."""
+    if isinstance(error, FailureError):
+        return error.status
+    code = str(error) if str(error) in ERRORS or str(error) == 'closed' else 'invalid_request'
+    return dict(messages(code), phase='failed', error=code, report_id=None, stage='start')
 
 
 def get_service(server=None):
@@ -4491,6 +4655,16 @@ def release_idle_worker(server, room=None):
     service = getattr(server, '_freevideo_image_gen', None)
     if service is not None:
         service.stop_for_generation(only_idle=True, **(dict(room=room) if room is not None else {}))
+
+
+def load_at_start():
+    """Models load as FreeVideo starts, once ComfyUI has finished starting (its queue answers): all of them on a server, the
+    kinds used lately on a desktop. Somebody sits before a desktop: the page first, then the engine and the models."""
+    time.sleep(START_DELAY_SECONDS)
+    if not server_mode.enabled():
+        from ..encoder_prewarm import ASIDE
+        ASIDE.settle()
+    logging.info('[FreeVideo] Loading the models at start: %s', server_mode.warm_at_start())
 
 
 def register():
@@ -4535,12 +4709,13 @@ def register():
                      if record['card'].get('kind') == 'image' and record['card'].get('description') in wanted]
         for card in cards:
             try:
-                cast.delete(card, by='user')
+                cast.delete(card, by='user', keep=False)        # it was only the picture, which is gone
             except Exception:
                 logging.warning('[FreeVideo] Could not remove the library card of a deleted picture.', exc_info=True)
     service.on_works_deleted = works_deleted
 
-    def works_in_use(names):
+    def cards_showing(names):
+        """{picture: [{id, kind, name}]}: the characters, scenes and props each of these is shown by."""
         cast = getattr(getattr(server, '_freevideo_agent', None), 'cast', None)
         if cast is None:
             return {}
@@ -4553,14 +4728,28 @@ def register():
                 for key in ('images', 'candidates'):
                     for row in card.get(key) or []:
                         file = row.get('media', {}).get('file') if isinstance(row, dict) and isinstance(row.get('media'), dict) else None
-                        if file in wanted:
-                            found.setdefault(file, [])
-                            if card.get('name') not in found[file]:
-                                found[file].append(card.get('name') or '')
+                        if file in wanted and not any(each['id'] == card.get('id') for each in found.setdefault(file, [])):
+                            found[file].append(dict(id=card.get('id'), kind=card.get('kind'), name=card.get('name') or ''))
         return found
+    service.cards_showing = cards_showing
+
+    def works_in_use(names):
+        return {file: list(dict.fromkeys(row['name'] for row in rows)) for file, rows in cards_showing(names).items()}
     service.works_in_use = works_in_use
 
+    opened = time.monotonic()
+
+    def held_elsewhere():
+        """What later.py keeps, which reads its list as FreeVideo opens. A start without it says so once it had the time to be there."""
+        waits = getattr(server, '_freevideo_later', None)
+        return waits.held() if waits is not None else set() if time.monotonic() - opened > LATER_SECONDS else None
+    service.held_elsewhere = held_elsewhere
+    from .kept_line import Line
+    service.line = Line(folder_paths.get_output_directory(), lambda: getattr(getattr(server, '_freevideo_agent', None), 'owned', True))
+
     def clean_page_uploads():
+        while not service.closed and held_elsewhere() is None and time.monotonic() - opened < 2 * LATER_SECONDS:
+            time.sleep(1)
         # A deletion an earlier run did not finish; then pictures of jobs that ended while no one here saw them end,
         # again every few hours.
         try:
@@ -4587,11 +4776,6 @@ def register():
     videos = video_warm.warmer(installation, busy=lambda: video_busy() or service.busy() or foreground_busy())
     token = secrets.token_urlsafe(24)
     if server_mode.enabled() or server_mode.keeps_idle():
-        # Models load as FreeVideo starts, once ComfyUI has finished starting (its queue answers): all of them on a
-        # server, the kinds used lately on a desktop.
-        def load_at_start():
-            time.sleep(START_DELAY_SECONDS)
-            logging.info('[FreeVideo] Loading the models at start: %s', server_mode.warm_at_start())
         threading.Thread(target=load_at_start, name='freevideo-server-start', daemon=True).start()
 
     @server.routes.get('/freevideo/image-gen')
@@ -4646,6 +4830,9 @@ def register():
                 result = await asyncio.to_thread(videos.warm, value)
             elif name == 'warm-cancel':
                 result = await asyncio.to_thread(videos.cancel)
+            elif name == 'in-use':
+                from ..encoder_prewarm import ASIDE
+                result = ASIDE.step()
             else:
                 return web.json_response(dict(error='unknown_action'), status=404)
         except (ValueError, TypeError):
@@ -4694,7 +4881,11 @@ def register():
             elif name == 'discard-uploads':
                 result = service.discard_uploads(value.get('images'))
             elif name in ('pack-install', 'pack-cancel'):
+                stopped = service.cancelled_pack(value.get('model')) if name == 'pack-cancel' else None
                 result = service.pack_action(name.split('-')[1], model=value.get('model'))
+                waits = getattr(server, '_freevideo_later', None)
+                if stopped is not None and waits is not None:
+                    await asyncio.to_thread(waits.let_go, ('image', stopped))       # the pictures that were to follow this download
             elif name == 'pack-remove':
                 # Handing back an idle picture worker waits for it to end: off the event loop.
                 result = await asyncio.to_thread(service.remove_model, value.get('model'))
@@ -4733,7 +4924,9 @@ def register():
                 picture = [value['file']] if value.get('file') is not None else []
                 result = await asyncio.to_thread(service.history_open, *picture)
             else:
-                result = await asyncio.to_thread(service.start, name, value, page=True)
+                from .. import canvas_origin
+                with canvas_origin.asked_by(request):
+                    result = await asyncio.to_thread(service.start, name, value, page=True)
             return web.json_response(result)
         except FailureError as error:
             return web.json_response(error.status, status=400)

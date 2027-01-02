@@ -1,1 +1,0 @@
-export{t as default,n as firstFrame,r as warm}from"./creation-DNhl8gn9.js";

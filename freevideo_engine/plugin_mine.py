@@ -56,6 +56,13 @@ def _opens(record):
     return {key: answer[key] for key in ('open_from', 'waits_until') if isinstance(answer.get(key), str) and now < answer[key]}
 
 
+def _changed(folder, sent):
+    """Whether the plugin's folder holds something else than the version whose tree is `sent`. Only looked at, never saved here: the
+    list is read while a publish works in the same repository."""
+    tree = plugin_git.git(folder, 'rev-parse', plugin_git.PRIVATE + '^{tree}', check=False).strip()
+    return bool(plugin_git.git(folder, '--no-optional-locks', 'status', '--porcelain', '--ignore-submodules=dirty', check=False).strip() or tree and tree != sent)
+
+
 def _row(plugin_id, folder, manifest):
     row = dict(id=plugin_id, name=manifest['name'], version=manifest['version'], icon=bool(manifest.get('icon')),
                state='local', published=None, withdrawn=False, review=False, listed=False, closed=False, versions=0)
@@ -65,6 +72,8 @@ def _row(plugin_id, folder, manifest):
             row['versions'] = len(plugin_git.versions(folder))
             if record.get('kept') and record.get('repository'):
                 row['repository'] = '%s/%s' % (plugin_publishing.GITHUB, record['repository'])     # on GitHub, and not sent to the list
+                if not record.get('version') and _changed(folder, record['kept']):
+                    row['behind'] = True        # what is there is older than what is here
             if record.get('version'):
                 version = record['version']
                 listed, closed = record.get('listed_version') == version, record.get('closed_version') == version
@@ -75,10 +84,7 @@ def _row(plugin_id, folder, manifest):
                     row['sent_at'] = record['published_at']
                 row.update(published=version, withdrawn=bool(record.get('withdrawn')), listed=listed, closed=closed,
                            review=bool(record.get('commit')) and not listed and not closed, **(_opens(record) if listed else {}))
-                tree = plugin_git.git(folder, 'rev-parse', plugin_git.PRIVATE + '^{tree}', check=False).strip()
-                # Only looked at, never saved here: this list is read while a publish works in the same repository.
-                edited = plugin_git.git(folder, '--no-optional-locks', 'status', '--porcelain', '--ignore-submodules=dirty', check=False).strip()
-                row['state'] = 'changed' if edited or (tree and tree != record.get('private_tree')) else 'published'
+                row['state'] = 'changed' if _changed(folder, record.get('private_tree')) else 'published'
     except (RuntimeError, plugin_git.GitMissing, OSError, plugin_git.UnsafeRepository):
         pass
     return row

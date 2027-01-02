@@ -184,6 +184,7 @@ def run(request, model_dir, device=None):
         return read(request, model_dir, device)
     from . import wavio
     from ..prompt_vlm.worker import Cancelled
+    from ..room.pace import Stopped
     lines, reference = validate(request)
     folder = request['output_dir']
     name = request.get('backend') or backends.DEFAULT
@@ -244,7 +245,7 @@ def run(request, model_dir, device=None):
 
                 fitted = align.fit(synth, target, onset=float(line.get('onset') or 0.),
                                    offset=None if line.get('offset') is None else float(line['offset']))
-            except Cancelled:
+            except (Cancelled, Stopped):
                 raise
             except Exception as error:
                 traceback.print_exc(file=sys.stderr)
@@ -292,7 +293,8 @@ def failure(error):
     if isinstance(error, FileNotFoundError):
         return dict(code='model_missing')
     low = text.lower()
-    if isinstance(error, MemoryError) or 'out of memory' in low:
+    from ..card_again import full
+    if isinstance(error, MemoryError) or 'out of memory' in low or full(error):
         return dict(code='out_of_memory')
     from ..failure_details import error_name
     return dict(code='failed', error=error_name(error))
@@ -309,7 +311,11 @@ def main():
             # -I ignores PYTHONPATH: the downloaded runtime (onnxruntime) is handed over as an argument.
             from .pack import activate
             activate(sys.argv[2])
-        result = run(request, sys.argv[1], device=request.get('device'))
+        from .. import room
+        from ..card_again import KEEP
+        device = request.get('device')
+        with room.limited(device, keep=KEEP), room.pace.guard(device=device):
+            result = run(request, sys.argv[1], device=device)
         emit(phase='complete', **result)
         return 0
     except Cancelled:

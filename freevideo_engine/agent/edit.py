@@ -34,7 +34,8 @@ FONTS = {
 }
 # Regular faces for the scripts the Chinese faces lack, between the sans and the box (web/fonts.js EXTRA).
 FONT_EXTRA = ('FreeVideoSansTC-Regular.woff2', 'FreeVideoSansKR-Regular.woff2', 'FreeVideoSansVietnamese-Regular.woff2',
-              'FreeVideoSansArabic-Regular.woff2', 'FreeVideoSansThai-Regular.woff2', 'FreeVideoSansDevanagari-Regular.woff2')
+              'FreeVideoSansArabic-Regular.woff2', 'FreeVideoSansThai-Regular.woff2', 'FreeVideoSansDevanagari-Regular.woff2',
+              'FreeVideoSansJP-Regular.woff2')
 FONT_BOX = 'FreeVideoBox.woff2'
 # Canvas textBaseline 'top' puts the em box's top on y: the typographic ascender
 # over ascender + descender. Every bundled face has 880 / -120 units in its OS/2

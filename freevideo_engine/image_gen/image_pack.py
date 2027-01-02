@@ -605,7 +605,7 @@ MUSIC_NOTICE_TEXT = (b'ACE-Step 1.5, Copyright (c) 2026 ACEStep. Licensed under 
 STEMS_NOTICE_TEXT = (b'Bandit Plus (cocktail-party separation model). Weights: Watcharasupat et al., CC BY-NC 4.0; see '
                      b'freevideo_engine/licenses/Bandit-CC-BY-NC-4.0.txt.\nhttps://zenodo.org/records/10160698\n'
                      b'Code: Copyright (c) the Bandit authors, Apache-2.0; see freevideo_engine/licenses/Bandit-Apache-2.0.txt.\n'
-                     b'https://github.com/kwatcharasupat/source-separation\n')
+                     b'https://github.com/kwatcharasupat/bandit\n')
 H3_NOTICE_TEXT = (b'MiniMax-H3-Image is licensed under the MiniMax-H3-Image Community License Agreement, '
                   b'Copyright \xc2\xa9 2026 MiniMax. All Rights Reserved.\n')
 MOSS_NOTICE_TEXT = (b'MOSS-Image is licensed under the Apache License, Version 2.0 (the LICENSE file in this folder); '

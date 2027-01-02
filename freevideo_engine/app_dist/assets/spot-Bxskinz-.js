@@ -1,1 +1,0 @@
-export{xd as freeSpot}from"./opening-CU6laG0w.js";

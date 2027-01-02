@@ -510,6 +510,19 @@ def connection():
     return connection_of(data_root)
 
 
+def settings_file():
+    """Where the speed limit for all downloads is kept, or None; the launcher's session puts its own here as well."""
+    from .paths import data_root
+    return settings_file_of(data_root)
+
+
+def settings_file_of(folder):
+    try:
+        return str(folder() / 'download-settings.json')
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def connection_of(folder):
     from .download_settings import read
     try:
@@ -1072,7 +1085,8 @@ def fetch(candidates, target, sha256, size, report, root, operation, *, cancelle
             elif done > switch['done']:
                 switch['on'] = False
         report(done, total, speed, switching=switch['on'])
-    settings = dict(quiet=True, resource_check=cancelled, event_callback=on_event, resolve_url=resolved_url, proxy_mode=connection())
+    settings = dict(quiet=True, resource_check=cancelled, event_callback=on_event, resolve_url=resolved_url, proxy_mode=connection(),
+                    limits_path=settings_file())
     rates = route_rates(candidates, settings) if size >= PROBE_MIN_BYTES else {}
     if rates:
         settings['route_rates'] = rates   # network.download starts on the fastest source and route
@@ -1275,8 +1289,9 @@ def launch_download(candidate, root, *, token='', popen=None):
         save(Path(root) / 'updates' / 'active.json', dict(approved=True, candidate=candidate), durable=True)
         return process
     from .linux_bundle import child_environment
-    # PYINSTALLER_RESET_ENVIRONMENT: opened again from the same file, it unpacks its own files (relaunch_self).
-    env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)), PYINSTALLER_RESET_ENVIRONMENT='1')
+    # PYINSTALLER_RESET_ENVIRONMENT: opened again from the same file, it unpacks its own files (relaunch_self), or takes the kept ones (start_program.environment).
+    from .start_program import environment
+    env = environment(path, dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root))))
     if token:
         env['GITHUB_TOKEN'] = token  # Session only; never stored in a receipt or command.
     kwargs = dict(cwd=path.parent, env=env, close_fds=True)
@@ -1632,8 +1647,9 @@ def relaunch_self(root, reason, *, popen=None):
     from .linux_bundle import child_environment
     env = dict(child_environment(env), FREEVIDEO_LAUNCHER_HOME=plain(resolved(root)))
     # A onefile launcher started with its parent's PyInstaller variables would take that parent's unpacked files.
-    env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    from .start_program import environment
     executable = Path(sys.executable)
+    env = environment(executable, env)
     kwargs = dict(cwd=executable.parent, env=env, close_fds=True)
     if os.name == 'nt':
         kwargs['creationflags'] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -1670,6 +1686,7 @@ class UpdateClient:
         self.current, self.root = build_identity(current), Path(plain(resolved(root)))
         self.token = token if token is not None else os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN', '')
         self.language = language
+        self.making = None          # asked from the download's own thread: whether a video is being made, for what else uses the drive
         self.state = dict(status='idle')
         self.available = None
         # Older launchers saved this as a mandatory update. Read it only as a
@@ -1848,6 +1865,12 @@ class UpdateClient:
                         if self.current.get('packaging') == 'app' and Path(target) == executable_path(self.root, selected):
                             self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
                             prepare_app(target)
+                        elif windows() and Path(target) == executable_path(self.root, selected):
+                            from . import start_program         # what it would unpack at its first start, with no window yet, is there by then
+                            self.state = dict(self.state, status='downloading', candidate=selected, stage='preparing')
+                            start_program.unpack(target, self.cancelled, self.making)
+                            if self.cancelled.is_set():
+                                raise InterruptedError('Update stopped before activation')
                     self.state = dict(status='ready', candidate=selected, **({'offered_at': offered_at} if ask else {}))
                 self.failures = 0
             except Exception as error:

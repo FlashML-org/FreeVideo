@@ -148,8 +148,10 @@ Item {
                         id: ownGroup; objectName: "downloadsAdvanced"; folds: true
                         Layout.fillWidth: true; title: t("Advanced", "高级")
                         // The names stand in one column, the boxes in the next; a name that leaves its box too little room goes over it.
-                        readonly property real names: Math.max(72, mirrorName.implicitWidth, tokenName.implicitWidth)
+                        readonly property real names: Math.max(72, limitRow.nameWidth, connectionsRow.nameWidth, mirrorName.implicitWidth, tokenName.implicitWidth)
                         readonly property int across: width - 2 * padX - names - 12 >= 240 ? 2 : 1
+                        FNumberRow { id: limitRow; key: "speed_limit"; name: t("Download speed limit", "下载限速"); none: t("No limit", "不限"); unit: "MB/s"; names: ownGroup.names; across: ownGroup.across }
+                        FNumberRow { id: connectionsRow; key: "connections"; name: t("Connections", "连接数"); none: t("Automatic", "自动"); unit: ""; names: ownGroup.names; across: ownGroup.across }
                         GridLayout {
                             Layout.fillWidth: true; columnSpacing: 12; rowSpacing: 6; columns: ownGroup.across
                             FText { id: mirrorName; text: t("Mirror address", "镜像地址"); color: theme.muted; font.pixelSize: theme.micro; verticalAlignment: Text.AlignVCenter; wrapMode: Text.NoWrap

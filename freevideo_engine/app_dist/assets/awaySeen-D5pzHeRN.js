@@ -1,1 +1,0 @@
-var e=null;function t(t,n=Date.now()){t===`up`?e&&e.to===null&&(e.to=n):e={as:t,from:e&&e.to===null?e.from:n,to:null}}function n(t=Date.now()){if(!e||e.to!==null&&t-e.to>18e5)return{};let n=e=>Math.max(0,Math.round(e/1e3));return{away:e.as,away_began_s_ago:n(t-e.from),away_for_s:n((e.to??t)-e.from),answers_again:e.to===null?`no`:`yes`}}export{t as n,n as t};

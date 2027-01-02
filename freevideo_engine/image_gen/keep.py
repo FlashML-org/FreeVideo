@@ -88,7 +88,8 @@ def card_free_bytes(device):
     if torch is None or getattr(device, 'type', str(device).split(':')[0]) != 'cuda':
         return None
     try:
-        return int(torch.cuda.mem_get_info(device)[0])
+        from .. import room
+        return room.left(device)
     except Exception:
         return None
 
@@ -99,8 +100,8 @@ def card_memory(device):
     if torch is None or getattr(device, 'type', str(device).split(':')[0]) != 'cuda':
         return None
     try:
-        free, total = torch.cuda.mem_get_info(device)
-        return int(free), int(total)
+        from .. import room
+        return room.left(device), int(torch.cuda.get_device_properties(device).total_memory)
     except Exception:
         return None
 
@@ -157,17 +158,13 @@ def _nvml_card(device):
 def whole_card_free(device):
     """Free bytes of the whole card from the driver, or None. CUDA's own figure on Windows (card_free_bytes) is this
     process's share, which does not move when another program takes memory."""
-    card = _nvml_card(device)
-    if card is None:
+    torch = __import__('sys').modules.get('torch')
+    if torch is None or getattr(device, 'type', str(device).split(':')[0]) != 'cuda':
         return None
     try:
-        import ctypes
-        from ..monitoring import Memory
-        lib, handle = card
-        memory = Memory()
-        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(memory)) or not memory.total or memory.used > memory.total:
-            return None
-        return int(memory.total - memory.used)
+        from .. import room
+        number = getattr(device, 'index', None)
+        return room.whole_card[0](torch.cuda.current_device() if number is None else number)
     except Exception:
         return None
 

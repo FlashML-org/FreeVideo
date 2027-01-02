@@ -70,6 +70,26 @@ def decode_sound(audio_vae, audio_latents, device):
     return audio.float().permute(1, 0, 2)[0].cpu()
 
 
+def within_room(work, device='cuda', give_way=None):
+    """work(), a sound decode, with no more of the card than there is for it. Where that is not enough, what this decode does not use leaves
+    (give_way(bytes)) and it is done again without that limit: a finished video is not lost for its sound."""
+    import torch
+    from . import room
+    with room.limited(device):
+        try:
+            return work()
+        except Exception as error:
+            if not room.card_full(error):
+                raise
+        # Out here the error is gone, and with it what its frames held.
+        print(json.dumps(dict(event='sound_decoded_again', reason='card_full')), flush=True)
+        if give_way is not None:
+            give_way(SOUND_BYTES)
+        torch.cuda.empty_cache()
+        room.let_go(device)
+        return work()
+
+
 def not_for(request, engine, bank, *, pixel_head=False):
     """Why nothing is done ahead for this request, or None. Decided without PyTorch and without the card."""
     global _ran_out

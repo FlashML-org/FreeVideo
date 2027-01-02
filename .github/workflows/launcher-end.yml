@@ -17,10 +17,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # The packaging run whose package is opened here. It is kept there for some days: name a newer one when these checks change later.
-  PACKAGE_RUN: '52998098935'
-
 concurrency:
   group: launcher-end-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -84,7 +80,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read
     env:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
@@ -105,12 +100,18 @@ jobs:
           python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
           python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: windows-launcher
-          path: new
-          run-id: ${{ env.PACKAGE_RUN }}
-          github-token: ${{ github.token }}
+      - name: FreeVideo.exe of the latest release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory new | Out-Null
+          foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+            curl.exe -fsSL --retry 5 --retry-all-errors --max-time 600 -o "new/$name" "https://github.com/FlashML-org/FreeVideo/releases/latest/download/$name"
+            if ($LASTEXITCODE) { throw "$name was not downloaded" }
+          }
+          $said = Get-Content -Raw new/update-windows.json | ConvertFrom-Json
+          if ((Get-FileHash new/FreeVideo.exe -Algorithm SHA256).Hash -ne $said.asset.sha256) { throw 'FreeVideo.exe is not the one of its update file' }
+          Write-Output "FreeVideo $($said.product_version), $($said.revision)"
+          Move-Item new/update-windows.json new/launcher-build.json
       - name: The window is clicked in, closed and opened again
         timeout-minutes: 20
         shell: pwsh
@@ -256,7 +257,6 @@ jobs:
     timeout-minutes: 100
     permissions:
       contents: read
-      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -280,12 +280,18 @@ jobs:
           python -m pip install -r constraints/windows-launcher.txt
           python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
           python -m pip install -r $env:RUNNER_TEMP/packages.txt
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: windows-launcher
-          path: new
-          run-id: ${{ env.PACKAGE_RUN }}
-          github-token: ${{ github.token }}
+      - name: FreeVideo.exe of the latest release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory new | Out-Null
+          foreach ($name in 'FreeVideo.exe', 'update-windows.json') {
+            curl.exe -fsSL --retry 5 --retry-all-errors --max-time 600 -o "new/$name" "https://github.com/FlashML-org/FreeVideo/releases/latest/download/$name"
+            if ($LASTEXITCODE) { throw "$name was not downloaded" }
+          }
+          $said = Get-Content -Raw new/update-windows.json | ConvertFrom-Json
+          if ((Get-FileHash new/FreeVideo.exe -Algorithm SHA256).Hash -ne $said.asset.sha256) { throw 'FreeVideo.exe is not the one of its update file' }
+          Write-Output "FreeVideo $($said.product_version), $($said.revision)"
+          Move-Item new/update-windows.json new/launcher-build.json
       - name: Installed, chosen, downloaded and asked for
         shell: pwsh
         run: |

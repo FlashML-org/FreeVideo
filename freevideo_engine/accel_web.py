@@ -34,7 +34,7 @@ PAGE = re.compile(r'[A-Za-z0-9_-]{1,64}\Z')
 # What changes what a level has: the level the page is on, or the one named first. Making a new one covers nothing.
 ON_PAGE = {'put', 'take', 'tune', 'adjust', 'undo', 'redo', 'mend', 'use', 'saveThere', 'stop', 'takeBack', 'wearCode', 'takeFromCode', 'addLink', 'dropAdded'}
 NAMED = {'rename', 'restoreLevel', 'again', 'remove'}
-WRITES = ON_PAGE | NAMED | {'save', 'saveCode', 'restore', 'restoreAll', 'others'}
+WRITES = ON_PAGE | NAMED | {'save', 'saveCode', 'wearSet', 'restore', 'restoreAll', 'others'}
 PLACES = {'lookPlaces', 'choosePlace', 'saveThere', 'closePlaces'}
 
 

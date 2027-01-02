@@ -36,6 +36,9 @@ def tolerated_value(name, value):
         return value if isinstance(value, str) else default
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         value = '%g' % value
+    if name == 'step_cache' and isinstance(value, str) and value not in options:
+        from .tiers import step_cache_known     # a plugin's
+        return value if step_cache_known(value) else default
     return value if value in options else default
 
 

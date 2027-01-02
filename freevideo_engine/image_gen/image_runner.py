@@ -7,6 +7,7 @@ what stays on the card between uses comes from ``plan_image``. The vocabulary
 table is looked up on the CPU, the VAE and the vision tower visit the card
 only for the stage that needs them.
 """
+import itertools
 import math
 import secrets
 import time
@@ -74,6 +75,7 @@ class _Placement:
 
     def enter(self, stage):
         runner = self.runner
+        runner.beside = runner._beside({'encode': 'reference_encode'}.get(stage, stage)) if stage in ('encode', 'decode') else 0
         if stage == 'denoise':
             runner.dit_stack.set_resident(runner.last_plan.dit_resident_layers)
         elif stage == 'text':
@@ -91,6 +93,7 @@ class _Placement:
                 visual.to('cpu')
             self._trim()
         elif stage in ('encode', 'decode'):
+            runner.beside = 0
             runner.vae.to('cpu')
             self._trim()
         elif stage == 'denoise':
@@ -125,8 +128,8 @@ class ImageRunner(PictureRunner):
     mapped = False
     ceiling = None          # Windows: the most this process may hold on the card, read with the budget
     room = None             # Windows: what may stay on the card, less than that where other programs hold some
+    beside = 0              # what the picture coder under way is estimated to take beside the weights
     giving = None           # Windows: gives blocks back between two steps (card_steps)
-    held_to_free = False    # this process's allocator limit is what was free, not the card
     # Decode in tiles even where the plan decodes the whole image at once (a picture's second try after the system
     # ended its worker); the plan's tile size, 512 pixels where it planned no tiles.
     tiled_only = False
@@ -383,18 +386,26 @@ class ImageRunner(PictureRunner):
         self.generator.vae_tile = plan.vae_tiling or self.tiled_only
         self.generator.vae_tile_size = plan.vae_tile_size
         extra = dict(loras=loras) if loras else {}
-        self.giving = card_steps.begin(torch, self.dit_stack, self.ceiling)
-        told = progress
-        if self.giving is not None:
-            def told(stage, fraction):
-                if stage == 'denoise':      # as the steps begin, and after each
+        self.giving = card_steps.begin(torch, self.dit_stack, self.ceiling, need=lambda: self._beside('denoise') + self.te_stack.stats()['cached_bytes'])
+        done = itertools.count()
+
+        def told(stage, fraction):
+            if stage == 'denoise':      # as the steps begin, and after each
+                step = next(done)
+                if self.giving is not None and step:
                     self.giving.step()
-                if progress is not None:
-                    progress(stage, fraction)
+                card_steps.stepped(step, round(step / fraction) if fraction else None)
+                if self.giving is not None and not step:
+                    self.giving.step()      # once what only waits, as the text encoder does now, has made its room
+            if progress is not None:
+                progress(stage, fraction)
+        vae = getattr(self, 'vae', None)
         try:
-            return self.generator.generate(prompt, width=width, height=height, seed=seed,
-                                           reference_images=reference_images, edit_mask=edit_mask,
-                                           progress=told, cancel=cancel, **extra)
+            with card_steps.watched(torch, self._give_waiting), card_steps.pieces(
+                    encode=getattr(self.te_stack, 'layers', ()), references=[getattr(vae, 'encoder', None)], decode=[getattr(vae, 'decoder', None)]):
+                return self.generator.generate(prompt, width=width, height=height, seed=seed,
+                                               reference_images=reference_images, edit_mask=edit_mask,
+                                               progress=told, cancel=cancel, **extra)
         except ImageGenerationCancelled:
             self.te_stack.end_between()     # stopped while the words were read: the model stays as it is for the next picture
             raise
@@ -402,24 +413,36 @@ class ImageRunner(PictureRunner):
             if self.giving is not None:
                 self.giving.close()
 
+    def _give_waiting(self, size):
+        """``size`` bytes of blocks that wait on the card for their turn, while another part of the model works. The picture coder is
+        one piece and is asked before it runs: what it is about to take is made free with them."""
+        given, size = 0, size + self.beside
+        for stack in (self.te_stack, self.dit_stack):
+            if given < size and hasattr(stack, 'release_card') and stack.offloader.at_boundary:
+                given += stack.release_card(size - given)
+        return given
+
+    def _beside(self, stage):
+        """What ``stage`` is estimated to take beside the weights the plan keeps on the card for it."""
+        plan, shape = self.last_plan, self.shape or image_policy.ImageShape()
+        blocks = plan.dit_resident_layers if stage == 'denoise' else _kept(plan)
+        return max(0, plan.stage_peaks.get(stage, 0) - blocks * shape.dit_block_bytes - plan.te_resident_layers * shape.te_layer_bytes)
+
     def hold_to_free(self, plan):
         """A picture estimated not to fit is tried with nothing kept on the card, held to what is free: a real shortage then
         says so and a smaller one follows. Left alone, Windows would go on in system memory, about a thousand times slower,
         with no error. The next picture that fits has the whole card again."""
-        if plan.feasible and not self.held_to_free:
+        if plan.feasible and not card_room.tight():
             card_room.held(None)
             return
         if self.device.type == 'mps':
             # No more than the Metal device recommends, instead of the default 1.7 times that: beyond it a Mac swaps.
             torch.mps.set_per_process_memory_fraction(1.7 if plan.feasible else 1.)
-            self.held_to_free = not plan.feasible
+            card_room.tight(not plan.feasible)
             return
-        total = torch.cuda.get_device_properties(self.device).total_memory
         free = plan.feasible or card_room.lifted()
-        # The card in use, by no name: torch refuses 'cuda' without a number here.
-        torch.cuda.set_per_process_memory_fraction(1.0 if free else max(0., min(1., plan.budget_bytes / total)))
-        card_room.held(None if free else plan.budget_bytes)
-        self.held_to_free = not free
+        card_room.hold(torch, None if free else plan.budget_bytes)
+        card_room.tight(not free)
 
     def _all_on_card(self, plan):
         return (plan.feasible and _kept(plan) == len(self.dit_stack.layers)

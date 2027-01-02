@@ -69,24 +69,32 @@ def main(argv=None):
             raise BadRequest("frames and fps must be positive")
         import torch
         cuda = args.device == "cuda" and torch.cuda.is_available()
-        mode = args.mode
-        if cuda:
-            torch.cuda.reset_peak_memory_stats()
-            if mode == "auto":
-                mode = choose_mode(torch.cuda.mem_get_info()[0] / 2**30)
-        elif mode == "auto":
-            mode = "resident"
-        start = time.perf_counter()
-        phase = "load"
-        pipeline = load(args.root, device=args.device, mode=mode)
-        _synchronize(torch, cuda)
-        load_s = time.perf_counter() - start
-        start = time.perf_counter()
-        phase = "generate"
-        audio = (pipeline.generate(args.caption, args.seconds, args.seed, avoid=avoid) if avoid
-                 else pipeline.generate(args.caption, args.seconds, args.seed))
-        _synchronize(torch, cuda)
-        generate_s = time.perf_counter() - start
+        mode, device = args.mode, args.device if cuda else "cpu"
+        from .. import room
+        from ..card_again import KEEP, again
+        with room.limited(device, keep=KEEP), room.pace.guard(device=device):
+            if cuda:
+                torch.cuda.reset_peak_memory_stats()
+                if mode == "auto":
+                    # On Windows this process's part of the card, not what a browser leaves of it: another mode is another sound.
+                    free = room.share(device, keep=0)
+                    mode = choose_mode((room.left(device) if free is None else free) / 2**30)
+            elif mode == "auto":
+                mode = "resident"
+            start = time.perf_counter()
+            phase = "load"
+            pipeline = load(args.root, device=args.device, mode=mode)
+            _synchronize(torch, cuda)
+            load_s = time.perf_counter() - start
+            start = time.perf_counter()
+            phase = "generate"
+
+            def compose():
+                return pipeline.generate(args.caption, args.seconds, args.seed, **(dict(avoid=avoid) if avoid else {}))
+            # Where a larger way finds the card full, music_service starts again with this one, which needs the least.
+            audio = again(compose, device) if mode == "stream" else compose()
+            _synchronize(torch, cuda)
+            generate_s = time.perf_counter() - start
         if args.frames is not None:
             from .mix import finish
             audio = finish(audio.numpy(), args.frames, args.fps, quiet)
@@ -109,7 +117,7 @@ def main(argv=None):
             error = "bad_request"
         elif isinstance(exc, FileNotFoundError) and phase == "load":
             error = "model_missing"
-        elif isinstance(exc, torch.cuda.OutOfMemoryError) or _card_memory(exc):
+        elif _card_memory(exc):
             error = "out_of_memory"
         elif isinstance(exc, OSError) and phase == "write":
             error = "write_failed"
@@ -127,8 +135,9 @@ _MEMORY_WORDS = ("out of memory", "CUBLAS_STATUS_ALLOC_FAILED", "CUDNN_STATUS_AL
 
 
 def _card_memory(exc):
+    from ..card_again import full
     text = str(exc)
-    return isinstance(exc, RuntimeError) and any(word in text for word in _MEMORY_WORDS)
+    return full(exc) or isinstance(exc, RuntimeError) and any(word in text for word in _MEMORY_WORDS)
 
 
 def _quiet(text):

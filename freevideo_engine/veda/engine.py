@@ -68,8 +68,8 @@ class VedaEngine:
     def chunk_bytes(self):
         if self.device.type != 'cuda':
             return DEFAULT_CHUNK_BYTES
-        free, _ = torch.cuda.mem_get_info(self.device)
-        return int(min(max(free // CHUNK_SHARE, MIN_CHUNK_BYTES), MAX_CHUNK_BYTES))
+        from .. import room
+        return int(min(max(room.free(self.device, torch=torch) // CHUNK_SHARE, MIN_CHUNK_BYTES), MAX_CHUNK_BYTES))
 
     @torch.no_grad()
     def attention(self, q, k, v, layer, spec, plan, heads):

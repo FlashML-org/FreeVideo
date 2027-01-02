@@ -108,9 +108,9 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
   background:rgb(0 0 0 / .55);color:#fff;font-size:var(--fv-fs-1,12px);font-weight:500;line-height:20px;font-variant-numeric:tabular-nums;pointer-events:none}
 .fv-library-kind .fv-lib-icon,.fv-library-kind .fv-lib-icon svg{width:12px;height:12px}
 .fv-library-favorite{position:absolute;left:var(--fv-sp-8,8px);bottom:var(--fv-sp-8,8px);right:auto;top:auto;display:grid;place-items:center;width:24px;height:24px;border-radius:var(--fv-r-pill);
-  color:#ff7a93;background:rgb(0 0 0 / .45);pointer-events:none}
+  color:var(--fv-on-media-accent,#66b6ff);background:rgb(0 0 0 / .55);pointer-events:none}
 .fv-library-favorite[hidden]{display:none}
-.fv-library-favorite svg{width:12px;height:12px;fill:currentColor}
+.fv-library-favorite svg{width:16px;height:16px;fill:currentColor}
 .fv-library-check{position:absolute;right:var(--fv-sp-8,8px);top:var(--fv-sp-8,8px);bottom:auto;display:none;place-items:center;width:24px;height:24px;border-radius:var(--fv-r-pill);
   border:1.5px solid rgb(255 255 255 / .8);background:rgb(0 0 0 / .35);color:transparent}
 .fv-library-check .fv-lib-icon,.fv-library-check svg{width:14px;height:14px}
@@ -252,7 +252,7 @@ dialog.fv-studio.fv-library::backdrop{background:var(--lib-page)}
 .fv-library-detail .fv-action.fv-action-primary:hover{background:#1679dd}
 .fv-library-detail .fv-action-favorite{width:var(--fv-ctl,32px);padding:0;justify-content:center}
 .fv-library-detail .fv-action-favorite>span:last-child{display:none}
-.fv-library-detail .fv-action-favorite[aria-pressed=true]{color:#ff7a93;border-color:color-mix(in srgb,#ff7a93 40%,transparent)}
+.fv-library-detail .fv-action-favorite[aria-pressed=true]{color:var(--fv-accent-ink);border-color:color-mix(in srgb,var(--fv-accent-ink) 40%,transparent)}
 .fv-library-detail .fv-action-favorite[aria-pressed=true] svg{fill:currentColor}
 .fv-library-detail .fv-action-menu>summary{list-style:none}
 .fv-library-detail .fv-library-arming{border-color:color-mix(in srgb,var(--fv-warn) 50%,transparent)}

@@ -44,6 +44,8 @@ held to its versions; into .deps, after the engine's packages on the path) and i
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import functools
 import importlib.util
@@ -133,11 +135,26 @@ _index_lock = threading.Lock()
 _holding = []      # not empty while this program has STATE_LOCK (only read and changed under _lock)
 
 
+_home = contextvars.ContextVar('freevideo_plugins_of', default=None)
+
+
+@contextlib.contextmanager
+def of(home):
+    """Within it, everything here reads the plugins of the installation in `home`: for the launcher, whose own process belongs to
+    no installation (FREEVIDEO_HOME is not set in it)."""
+    token = _home.set(home)
+    try:
+        yield
+    finally:
+        _home.reset(token)
+
+
 def root(home=None):
     """The plugins folder; `home` names the installation's folder when the caller is not that installation's engine."""
     custom = os.environ.get('FREEVIDEO_PLUGINS_DIR')
     if custom:
         return Path(custom).expanduser()
+    home = home if home is not None else _home.get()
     if home is not None:
         return Path(home) / 'plugins'
     from .paths import data_root
@@ -225,7 +242,7 @@ def read_manifest(folder, ours=False):
     for key in ('name', 'version'):
         if not isinstance(value.get(key), str) or not value[key].strip():
             raise ValueError('manifest')
-    from . import plugin_adds, plugin_registry, plugin_usage, plugin_workflows
+    from . import plugin_accelerations, plugin_adds, plugin_registry, plugin_usage, plugin_workflows
     if folder.parent.resolve() != official_root().resolve():
         # Outside FreeVideo's own folder, an id with FreeVideo's owner, or FreeVideo's words in a name or a bare id (one
         # from before ids had an owner, read as freevideo/<name> but not FreeVideo's), is someone passing as FreeVideo.
@@ -255,9 +272,11 @@ def read_manifest(folder, ours=False):
         icon=_icon(folder, value.get('icon')),
         workflows=plugin_workflows.shown(folder) if value.get('workflows') else [],
         skills=value.get('skills') if isinstance(value.get('skills'), list) else [],       # plugin_skills reads them
+        **(dict(accelerations=plugin_accelerations.read(value['accelerations'])) if value.get('accelerations') else {}),
+        **(dict(schemes=value['schemes']) if isinstance(value.get('schemes'), list) and value['schemes'] else {}),
         based_on=_based_on(value.get('based_on')),
         models=_models(value), adds=plugin_adds.of(value),
-        installed_at=_installed_at(folder), **_needs(value))
+        installed_at=_installed_at(folder), **_needs(value), **_requirements(value))
 
 
 def _needs(value):
@@ -268,6 +287,16 @@ def _needs(value):
     except ValueError as error:
         raise ValueError('manifest') from error
     return dict(needs=needs) if needs else {}
+
+
+def _requirements(value):
+    """Which file names its packages (plugin_requirements.named), only where it says so; written wrongly as with its models."""
+    from . import plugin_requirements
+    try:
+        named = plugin_requirements.named(value)
+    except ValueError as error:
+        raise ValueError('manifest') from error
+    return dict(requirements=named) if value.get('requirements') is not None else {}
 
 
 def _models(value):
@@ -586,7 +615,7 @@ def apply_now(plugin_id, on):
         try:
             loaded = _import(manifest, folder)
         except Exception as error:   # noqa: BLE001
-            if not official and (folder / 'requirements.txt').is_file() and not _repaired(plugin_id, manifest['version'], 'import'):
+            if not official and _names_packages(folder) and not _repaired(plugin_id, manifest['version'], 'import'):
                 _repairing.add(plugin_id)
                 threading.Thread(target=_repair_then_load, args=(manifest, folder, error), name='plugin-repair',
                                  daemon=True).start()
@@ -759,12 +788,14 @@ def _line(value):
 
 
 def _label(value, fallback, limit=60):
-    """A name shown to people: a string, or {language: string} with at least `en` (the page shows its own language, else en)."""
+    """A name shown to people: a string, or {language: string} (the page shows its own language, else `en`: the first one given
+    where that is missing)."""
     if isinstance(value, dict):
         rows = {str(key): str(text).strip()[:limit] for key, text in list(value.items())[:MOST_LANGUAGES]
                 if LANGUAGE.fullmatch(str(key)) and isinstance(text, str) and text.strip()}
-        if 'en' not in rows:
-            raise ValueError('a name in several languages needs an en one')
+        if not rows:
+            return str(fallback or '')[:limit]
+        rows.setdefault('en', next(iter(rows.values())))
         numbers = value.get('values')
         if isinstance(numbers, dict):
             # What fills the {name} places of the sentences (a size, a count): short text or numbers, the page fills them in.
@@ -784,6 +815,7 @@ CATEGORIES = ('content', 'look', 'sound', 'text', 'export', 'guide')
 # back when it is turned off or removed. Only for a plugin the signed list allows it to (plugin_catalog.stands_in).
 REPLACES = ('redraw-area',)
 HINT = 80        # characters of the line that says what a node does, in each language
+PLACEHOLDER = 80        # characters of the example in an empty box, in each language; the page cuts it to the box's width, with …
 
 
 # The keys a port may carry. Interface 1 ignores any other (left_out says which, for the maker's check); interface 2 refuses
@@ -802,7 +834,15 @@ EXAMPLE = re.compile(r'(?i)[a-z0-9_][a-z0-9._-]*(?:/[a-z0-9_][a-z0-9._-]*){0,3}\
 EXAMPLE_BYTES = 1024 * 1024
 
 
-def _interface_2(row, port, *, inputs):
+def _cut(value, limit, pointed, what):
+    """`value` as _label has it, its words cut to `limit`; None when it has none. What was cut is told to the maker's check (`pointed`)."""
+    texts = [text for key, text in value.items() if key != 'values'] if isinstance(value, dict) else [value]
+    if any(isinstance(text, str) and len(text.strip()) > limit for text in texts):
+        pointed.append(('%s has more than %d characters, and the rest is not shown' % (what, limit), 'fewer words'))
+    return _label(value, '', limit) or None
+
+
+def _interface_2(row, port, *, inputs, pointed):
     """The keys of interface 2 on one port: optional, many, a mask's picture (of), a text output shown as a card (as), the
     main result or a common setting (main), how a setting is shown (when, group, unit, ring, placeholder, ends), words a node
     reads in English only (english), and a text written in a box of its own over the settings (lines), which a text card may
@@ -871,18 +911,16 @@ def _interface_2(row, port, *, inputs):
             raise ValueError('port %s: group is a name or {"en": …, "zh": …}' % name)
         port['group'] = _label(row['group'], '', 40)
     if 'unit' in row:
-        unit = row['unit']
-        texts = list(unit.values()) if isinstance(unit, dict) else [unit]
-        if kind != 'number' or not texts or not all(isinstance(text, str) and 0 < len(text) <= 8 for text in texts):
-            raise ValueError('port %s: unit is up to 8 characters, or {"en": …, "zh": …}, on a number' % name)
-        port['unit'] = _label(unit, '', 8)
+        if kind != 'number' or not isinstance(row['unit'], (str, dict)):
+            raise ValueError('port %s: unit is a few characters, or {"en": …, "zh": …}, on a number' % name)
+        if unit := _cut(row['unit'], 8, pointed, 'the unit of ' + name):
+            port['unit'] = unit
     if 'placeholder' in row:
-        said = row['placeholder']
-        if kind not in ('text', 'time') or not isinstance(said, (str, dict)) or not said:
+        if kind not in ('text', 'time') or not isinstance(row['placeholder'], (str, dict)):
             raise ValueError('port %s: placeholder is a few words, or {"en": …, "zh": …}, on a text or a time' % name)
-        port['placeholder'] = _label(said, '', 30)
-    said = lambda one, most: isinstance(one, (str, dict)) and bool(one) and all(isinstance(text, str) and 0 < len(text) <= most
-                                                                               for text in (one.values() if isinstance(one, dict) else [one]))
+        if words := _cut(row['placeholder'], PLACEHOLDER, pointed, 'the placeholder of ' + name):
+            port['placeholder'] = words
+    said = lambda one: isinstance(one, (str, dict)) and bool(_label(one, ''))
     if 'lines' in row:
         if kind != 'text' or type(row['lines']) is not int or not LINES[0] <= row['lines'] <= LINES[1] or 'when' in row:
             raise ValueError('port %s: lines is %d to %d, on a text that is always shown' % ((name,) + LINES))
@@ -897,15 +935,15 @@ def _interface_2(row, port, *, inputs):
         port['longest'] = row['longest']
     if 'hints' in row:
         hints = row['hints']
-        if 'lines' not in port or not isinstance(hints, dict) or not hints or set(hints) - set(HINTS) or not all(said(one, 120) for one in hints.values()):
+        if 'lines' not in port or not isinstance(hints, dict) or not hints or set(hints) - set(HINTS) or not all(map(said, hints.values())):
             raise ValueError('port %s: hints is {%s: words}, on a text with lines' % (name, ' or '.join(HINTS)))
-        port['hints'] = {key: _label(one, '', 120) for key, one in hints.items()}
+        port['hints'] = {key: _cut(one, 120, pointed, 'what is said about ' + name) for key, one in hints.items()}
     if 'ends' in row:
         ends = row['ends']
         if 'min' not in port or 'max' not in port or port['min'] >= port['max'] or 'when' in row or 'ring' in row or not isinstance(ends, (list, tuple)) \
-                or len(ends) != 2 or not all(said(one, 12) for one in ends):
+                or len(ends) != 2 or not all(map(said, ends)):
             raise ValueError('port %s: ends is the words at the least and at the most, on a number with a min and a max' % name)
-        port['ends'] = [_label(one, '', 12) for one in ends]
+        port['ends'] = [_cut(one, 12, pointed, 'an end of ' + name) for one in ends]
     if 'ring' in row:
         ring = row['ring']
         if kind != 'number' or not isinstance(ring, dict) or set(ring) != {'x', 'y'} or not all(isinstance(one, str) for one in ring.values()):
@@ -933,9 +971,11 @@ def _agent(rows, interface):
     return dict(name=row['name'], label=_label(row.get('label'), 'Agent')), others
 
 
-def _ports(value, *, inputs, api=1):
+def _ports(value, *, inputs, api=1, pointed=None):
     """[{name, type, label, default?, options?, option_labels?, accept?, min?, max?, step?}] or raises ValueError. A label is a string or
-    {language: string}; a choice's options are strings or {value, label}; a file port lists the extensions it takes."""
+    {language: string}; a choice's options are strings or {value, label}; a file port lists the extensions it takes. `pointed`, a
+    list, gets (problem, fix) of words that do not fit: they are cut, and the plugin loads."""
+    pointed = [] if pointed is None else pointed
     if not isinstance(value, (list, tuple)):
         raise ValueError('%s must be a list' % ('inputs' if inputs else 'outputs'))
     ports = []
@@ -948,10 +988,7 @@ def _ports(value, *, inputs, api=1):
             raise ValueError('port %s: %s needs "api": 2 in plugin.json' % (row['name'], kind))
         if kind not in VALUE_TYPES + MEDIA_TYPES + (PICKS if inputs else ()):
             raise ValueError('port %s: type is one of %s, not %r' % (row['name'], ', '.join(VALUE_TYPES + MEDIA_TYPES + (PICKS if inputs else ())), str(kind)[:20]))
-        try:
-            port = dict(name=row['name'], type=kind, label=_label(row.get('label'), row['name']))
-        except ValueError as error:
-            raise ValueError('port %s: %s' % (row['name'], error)) from None
+        port = dict(name=row['name'], type=kind, label=_label(row.get('label'), row['name']))
         if inputs and 'default' in row:
             port['default'] = row['default']
         if kind == 'choice':
@@ -1000,7 +1037,7 @@ def _ports(value, *, inputs, api=1):
                 raise ValueError('port %s: a file needs accept, a list of 1 to 8 lowercase endings such as [".cube"]' % row['name'])
             port['accept'] = list(accept)
         if api >= 2:
-            _interface_2(row, port, inputs=inputs)
+            _interface_2(row, port, inputs=inputs, pointed=pointed)
         ports.append(port)
     names = [port['name'] for port in ports]
     twice = next((name for name in names if names.count(name) > 1), None)
@@ -1133,6 +1170,7 @@ class PluginApi:
         self.routes = {}
         self.nodes = {}
         self._left_out = {}      # {node: left_out(its ports)} of an interface 1 plugin, for its maker's check; no way in for a plugin
+        self._pointed = []       # (node, problem, fix) of what is shown otherwise than written, for the same check
         self.dubbing = {}
 
     def node(self, name, *, label, inputs, outputs, run, gpu=False, example=None, preview=None, checks=None, doing=None, kind=None, places=None, video_model=None, category=None, hint=None, ask=None, again=False, described=None, replaces=None, look=None):
@@ -1147,8 +1185,8 @@ class PluginApi:
         `places` or in all there are for it (plugin_edit). `video_model` (interface 2): True, or a list of what else it asks
         of the drawing (plugin_video_kit.ASKED): run has context.video, FreeVideo's own video model, and context.on_card in
         place of the graphics card. Kept as that list, None without it. `category`: one of CATEGORIES, where lists
-        put it; `hint`: one line, at most HINT characters, that says what it does. Neither ever stops a plugin: what is written
-        wrong is left out, and the check says so. `replaces`: one of REPLACES, left out in the same way. `ask(given)` (interface 2): one
+        put it; `hint`: one line, at most HINT characters, that says what it does. Nothing that is only looked at
+        ever stops a plugin: words that are too long are cut, a picture that is not there is left out, and the check says so. `replaces`: one of REPLACES, left out in the same way. `ask(given)` (interface 2): one
         question to the prompt model on this computer before the node runs, which finds the answer as context.answer, or None; a list of
         two is answered by a list as long (plugin_ask). `again` (interface 2): a person may have the same thing made another way; context.again counts how often they
         asked, from 0, and an input named seed is moved on by as many.
@@ -1161,20 +1199,21 @@ class PluginApi:
             raise ValueError('node %r: name is lowercase letters, digits and _, a letter first, at most 48' % str(name)[:60])
         if not callable(run):
             raise ValueError('node %s: run is a function' % name)
+        pointed = []
         if example is not None and (self.interface < 2 or not isinstance(example, str) or not EXAMPLE.fullmatch(example) or '..' in example):
-            raise ValueError('node %s: example is the place in the plugin folder of a .png, .jpg or .webp, in letters, digits, - and _ (interface 2)' % name)
+            pointed.append(('its example picture is not shown', 'example is the place in the plugin folder of a .png, .jpg or .webp, in letters, digits, - and _ (interface 2)'))
+            example = None
         agent, inputs = _agent(inputs, self.interface)
-        ports = _ports(inputs, inputs=True, api=self.api)
+        ports = _ports(inputs, inputs=True, api=self.api, pointed=pointed)
         if preview is not None and (self.interface < 2 or not callable(preview) or not any(port['type'] in ('image', 'video') for port in ports)):
             raise ValueError('preview is a function, of a node with a picture or a video input (interface 2)')
         files = {port['name'] for port in ports if port['type'] == 'file'}
         if checks is not None and (self.interface < 2 or not isinstance(checks, dict) or not set(checks) <= files or not all(map(callable, checks.values()))):
             raise ValueError('checks is {file input: function} (interface 2)')
         if doing is not None:
-            words = [text for key, text in doing.items() if key != 'values'] if isinstance(doing, dict) else [doing]
-            if self.interface < 2 or not words or not all(isinstance(text, str) and 0 < len(text.strip()) <= 24 for text in words):
-                raise ValueError('doing is a few words, at most 24 characters in each language (interface 2)')
-            doing = _label(doing, '')
+            if self.interface < 2 or not isinstance(doing, (str, dict)):
+                raise ValueError('doing is a few words (interface 2)')
+            doing = _cut(doing, 24, pointed, 'doing')
         if self.interface < 2 and (kind is not None or places is not None):
             raise ValueError('kind and places need "api": 2 in plugin.json')
         if video_model in (None, False):
@@ -1197,7 +1236,7 @@ class PluginApi:
             raise ValueError('node %s: described is a name in the answer to ask (interface 2)' % name)
         if look is not None and (self.interface < 2 or not callable(look) or not again or kind != 'video-edit'):
             raise ValueError('node %s: look is a function of a video-edit node with again (interface 2)' % name)
-        made = _ports(outputs, inputs=False, api=self.api)
+        made = _ports(outputs, inputs=False, api=self.api, pointed=pointed)
         try:
             places = plugin_edit.placed(kind, places, ports, made)
         except ValueError as error:
@@ -1206,6 +1245,7 @@ class PluginApi:
                                 outputs=made, gpu=bool(gpu), run=run, example=example, preview=preview, video_model=video_model,
                                 category=category if isinstance(category, str) else None, hint=_line(hint), ask=ask, again=again, described=described, agent=agent, look=look,
                                 replaces=replaces if isinstance(replaces, str) else None)
+        self._pointed += [(name, *found) for found in pointed]
         if self.interface < 2 and (lost := left_out([*inputs, *outputs])):
             self._left_out[name] = lost
 
@@ -1418,7 +1458,8 @@ def _import_with(manifest, folder):
         register = getattr(module, 'register', None)
         if callable(register):
             register(api)
-        moved = plugin_guard.changed(before)
+        after = plugin_guard.snapshot()
+        moved = plugin_guard.changed(before, now=after)
         if moved:
             raise plugin_guard.NotAllowed('; '.join(moved[:3]), 'core_changed')
     except BaseException:
@@ -1426,7 +1467,7 @@ def _import_with(manifest, folder):
         _off_the_path(folder)
         raise
     loaded = Loaded(manifest, folder, module, api)
-    loaded.core = plugin_guard.snapshot()
+    loaded.core = after
     return loaded
 
 
@@ -1478,6 +1519,12 @@ def engine_packages():
         return _engine_has[2]
 
 
+def engine_packages_said():
+    """What engine_packages last said, while that still counts; None where it would ask again. Never asks."""
+    until, _, has = _engine_has
+    return has if time.monotonic() < until else None
+
+
 def needs_other(lines):
     """The package of `lines` that must be another version than the engine's own, or None (plugin_requirements.other_version)."""
     from . import plugin_requirements
@@ -1485,11 +1532,17 @@ def needs_other(lines):
     return plugin_requirements.other_version(lines, engine_packages()) if lines else None
 
 
+def _names_packages(folder):
+    from . import plugin_requirements
+    return plugin_requirements.file_of(folder) is not None
+
+
 def needs_other_in(folder):
     """As needs_other, of the plugin in `folder`; None where its requirements are not plain package lines (said when they are installed)."""
     from . import plugin_requirements
+    file = plugin_requirements.file_of(folder)
     try:
-        return needs_other(plugin_requirements.plain((Path(folder) / 'requirements.txt').read_bytes()))
+        return needs_other(plugin_requirements.plain(file.read_bytes())) if file else None
     except (OSError, plugin_requirements.NotPlain):
         return None
 
@@ -1580,9 +1633,10 @@ def missing_packages(folder):
     _why.pop(str(folder), None)
     try:
         try:
-            lines = plugin_requirements.plain((folder / 'requirements.txt').read_bytes())
+            file = plugin_requirements.file_of(folder)
+            lines = plugin_requirements.plain(file.read_bytes()) if file else []
         except plugin_requirements.NotPlain as error:
-            _no(folder, 'requirements.txt, %s: only package names with versions are installed from' % error)
+            _no(folder, '%s, %s: only package names with versions are installed from' % (file.name, error))
             return None
         if not lines:
             return []
@@ -1636,8 +1690,9 @@ def _locked(folder):
     """The packages a listed plugin was looked at with (plugin_requirements.locked); None where nobody listed it: one the person
     made here (from a listed one, perhaps, whose lock no longer says what it needs), or one from before there were any."""
     from . import plugin_dev, plugin_requirements
+    file = plugin_requirements.file_of(folder)
     try:
-        data = (folder / plugin_requirements.LOCK).read_bytes()
+        data = (file or folder / plugin_requirements.FILE).with_name(plugin_requirements.LOCK).read_bytes()
     except FileNotFoundError:
         return None
     return None if plugin_dev.made_here(folder) else plugin_requirements.locked(data)
@@ -1673,7 +1728,7 @@ def repair_requirements(folder):
     page's server and a node in the queue may both miss one; the second finds them there."""
     from .locking import runtime_lock
     folder = Path(folder)
-    if not (folder / 'requirements.txt').is_file():
+    if not _names_packages(folder):
         return False
     before = _stamp(folder)
     try:
@@ -1806,7 +1861,7 @@ def _load_one(manifest, folder):
         return None
     except Exception as error:   # noqa: BLE001 - a plugin never stops the engine
         first = error
-    if (folder / 'requirements.txt').is_file() and not _repaired(manifest['id'], manifest['version'], 'import'):
+    if _names_packages(folder) and not _repaired(manifest['id'], manifest['version'], 'import'):
         _pending[:] = [row for row in _pending if row[0]['id'] != manifest['id']] + [(manifest, folder, first)]
         if _came_up:      # FreeVideo is running already (installed or read again now): not left for the next start
             _repairing.add(manifest['id'])
@@ -1963,7 +2018,8 @@ def _asks(folder):
     except ValueError:
         return None
     lists = [value.get(key) if isinstance(value.get(key), list) else [] for key in ('permissions', 'domains')]
-    return {str(one) for one in lists[0]} | {'network:' + str(one) for one in lists[1]}
+    # Code that takes part in making a video can write files, whether its author says so or not (plugin_pieces).
+    return {str(one) for one in lists[0]} | {'network:' + str(one) for one in lists[1]} | ({'files'} if value.get('schemes') else set())
 
 
 def person_used(plugin_id):
@@ -2936,7 +2992,8 @@ def listing():
             plugin_row_actions.refresh_latest(others)
     except Exception:   # noqa: BLE001
         pass
-    from . import plugin_usage
+    from . import plugin_catalog, plugin_usage
+    listed = (plugin_catalog._kept() or {}) if any(m is not None and f.parent != official_root() for f, m, _ in found) else {}
     for folder, manifest, reason in found:
         if manifest is None:
             rows.append(dict(id=id_of_folder(folder.name) or folder.name, name=folder.name, author=None, version=None, description=None,
@@ -2959,9 +3016,9 @@ def listing():
                          reason=reason, lacks=safe.get('lacks') if reason == 'import_failed' and safe.get('lacks') in ('connection', 'space', 'windows', 'turn', 'memory') else None,
                          kinds=manifest['kinds'], adds=manifest['adds'], holds=_holds(folder, manifest), web_entry=manifest['web_entry'], web_files=manifest.get('web_files') or [],
                          engine=bool(manifest['engine_entry']), report_url=manifest['report_url'],
-                         official=folder.parent == official_root(), i18n=manifest['i18n'],
+                         official=folder.parent == official_root(), i18n=manifest['i18n'], installed_at=manifest['installed_at'],
                          usage=plugin_usage.shown(manifest['id'], folder, manifest.get('usage')), workflows=manifest.get('workflows') or [], skills=sum(not (isinstance(row, dict) and row.get('for')) for row in manifest.get('skills') or []),
-                         repairing=manifest['id'] in _repairing, icon=bool(manifest.get('icon')), based_on=manifest.get('based_on'),
+                         repairing=manifest['id'] in _repairing, based_on=manifest.get('based_on'), **_author_says(folder, manifest, entry, listed),
                          preinstalled=manifest['id'] in PREINSTALLED_ROWS, available=is_available(manifest['id']),
                          takes=list(ONE_PRESS.get(manifest['id'], ())),
                          safe_mode_at=safe.get('at') if safe and safe.get('reason') == 'startup_failed' else None,
@@ -2975,8 +3032,22 @@ def listing():
     return rows
 
 
+def _author_says(folder, manifest, entry, listed):
+    """login, avatar (plugin_faces) and readme (plugin_readme) of a plugin that is not FreeVideo's own, and icon: whether it has
+    one to show, its author's picture where it brings none (`icon` below)."""
+    if folder.parent == official_root():
+        return dict(icon=bool(manifest.get('icon')))
+    from . import plugin_faces, plugin_readme
+    plugin_id, source = manifest['id'], entry.get('source') if isinstance(entry.get('source'), dict) else {}
+    out = plugin_faces.of_installed(plugin_id, source, listed)
+    out['icon'] = bool(manifest.get('icon') or out.get('avatar'))
+    if source.get('kind') in ('github', 'registry') or not plugin_readme.has_none(plugin_readme.Folder(folder)):
+        out['readme'] = '/freevideo/plugins/%s/readme' % plugin_id
+    return out
+
+
 def icon(plugin_id):
-    """(content type, bytes) of the plugin's icon as the page may show it, or None."""
+    """(content type, bytes) of the plugin's icon as the page may show it, or None. Its author's picture where it brings none."""
     from . import plugin_icon
     folder = folder_of(plugin_id)
     if folder is None or not folder.is_dir():
@@ -2985,7 +3056,13 @@ def icon(plugin_id):
         manifest = read_manifest(folder)
     except ValueError:
         return None
-    return plugin_icon.served(folder, manifest.get('icon')) if manifest.get('icon') else None
+    if manifest.get('icon'):
+        return plugin_icon.served(folder, manifest['icon'])
+    if folder.parent == official_root():
+        return None
+    from . import plugin_catalog, plugin_faces, plugin_row_actions
+    face = plugin_faces.file_at(plugin_faces.of_installed(manifest['id'], plugin_row_actions._source_of(manifest['id']), plugin_catalog._kept() or {}).get('avatar'))
+    return ('image/png', face.read_bytes()) if face else None
 
 
 def report(plugin_id):

@@ -3,6 +3,9 @@ function operations() { return operations.value; }
 export function connectSpeedOperations(value) { operations.value = value; }
 
 const check = (value, code = 'speed') => { if (!value) throw new model.EditError(code); };
+/** The slowest and the fastest a part can play: a browser's own media clock goes to 16. */
+export const SLOWEST = .1;
+export const FASTEST = 16;
 const whole = value => Number.isSafeInteger(value) && value >= 0 && value <= 1e7;
 export const percent = clip => Math.round((clip.speed ?? 1) * 100);
 export const speedEdited = clip => !!clip && (percent(clip) !== 100 || clip.reverse === true || clip.speed_source_frames !== undefined || (clip.speed_phase ?? 0) !== 0);
@@ -18,7 +21,7 @@ export function speedRange(clip) {
 export function parseSpeedData(raw, kind) {
     const data = {};
     if (raw.speed !== undefined) {
-        check(typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= .1 && raw.speed <= 16
+        check(typeof raw.speed === 'number' && Number.isFinite(raw.speed) && raw.speed >= SLOWEST && raw.speed <= FASTEST
             && Math.abs(raw.speed * 100 - Math.round(raw.speed * 100)) < 1e-8);
         data.speed = raw.speed;
     }
@@ -42,7 +45,7 @@ export function validateSpeedPair(a, b) {
         && (a.speed_phase ?? 0) === (b.speed_phase ?? 0), 'link');
 }
 export function normalizeSpeed(value) {
-    check(typeof value === 'number' && Number.isFinite(value) && value >= .25 && value <= 4);
+    check(typeof value === 'number' && Number.isFinite(value) && value >= SLOWEST && value <= FASTEST);
     return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 function selected(record, id) {

@@ -21,6 +21,7 @@ from .runtime import Engine
 from .decode import decode_to_file
 from .locking import runtime_lock
 from .monitoring import save
+from .one_stack import on_one_stack
 from .processes import worker_signals
 
 
@@ -33,10 +34,10 @@ def main():
         generate(request)
 
 
-def device_memory_report(budget_bytes, allocator_limit_bytes=None, *, reserve_bytes=0, capacity_trial=False):
+def device_memory_report(budget_bytes, allocator_limit_bytes=None, *, reserve_bytes=0, capacity_trial=False, **held):
     from .backends import get_backend
     return get_backend(torch_module=torch).configure_budget(
-        budget_bytes, allocator_limit_bytes, reserve_bytes=reserve_bytes, capacity_trial=capacity_trial)
+        budget_bytes, allocator_limit_bytes, reserve_bytes=reserve_bytes, capacity_trial=capacity_trial, **held)
 
 
 def generate(request, resident=None):
@@ -45,15 +46,18 @@ def generate(request, resident=None):
         return engine.closed or type(getattr(engine, 'parked', None)) is list
     started = time.perf_counter()
     prefetch_compiler_keys()
+    from . import plugin_in_pass
+    plugin_in_pass.begin_video()
     from .performance import video_threads
     torch.set_num_threads(video_threads())   # one count for the whole video: compiled kernels are guarded on it
     engine = None
-    live_budget = None
+    live_budget = loosening = None
     decode_read_ahead = decode_ahead = decoded_sound = upscaler_ahead = None
     decoder_read_ahead_closed = False
     pixel_head = False
     pixel_features = None  # the fastest mode's features for its pixel head, taken before the transformer is released
     original_error = None
+    keeping = [None]        # the first pass's saved steps (step_resume.StepState)
     # A reused engine runs this request's tiling for the request and goes back to the one it was loaded with.
     from contextlib import ExitStack
     retarget = ExitStack()
@@ -65,6 +69,16 @@ def generate(request, resident=None):
                    'MKL_NUM_THREADS': os.environ.get('MKL_NUM_THREADS'),
                    'torch_num_threads': torch.get_num_threads()}}}
     save(request['metrics'], metrics)
+    def never_ends(judge):
+        """Beside the work (room.pace.watch): one piece waits for its memory and does not come back, so nothing in it can give way. Written down as the
+        stop between two pieces is, and this process ends: the next attempt, with less on the card, goes on after the last step on the disk."""
+        metrics.update(ended_while_held_up=True, **held_up_failure(judge, metrics, keeping[0]))
+        save(request['metrics'], metrics)
+        os._exit(HELD_UP_EXIT)
+    from .adaptive import HELD_UP_EXIT, held_up_failure
+    from .room import pace
+    watching = ExitStack()
+    watching.enter_context(pace.watch(None, never_ends))
     try:
         from .continuation import validate_hide_tail
         hide_tail_frames = validate_hide_tail(request.get('hide_tail_frames', 0))
@@ -142,18 +156,47 @@ def generate(request, resident=None):
                                           shapes=[shape['kind'] for shape in region['shapes']])
         metrics['gpu_card'] = observed_card(torch)
         metrics['device_memory'] = device_memory_report(request['gpu_budget_bytes'], request.get('allocator_limit_bytes'),
-            reserve_bytes=request.get('gpu_reserve_bytes', 0), capacity_trial=request.get('capacity_trial', False))
+            reserve_bytes=request.get('gpu_reserve_bytes', 0), capacity_trial=request.get('capacity_trial', False),
+            **({'held': request['held_budget']} if request.get('held_budget') else {}))
         # What the commit headroom lets sampling reserve (Windows); the decoder runs
         # after the transformer is released and is not held to it.
         sampling_limit = request.get('sampling_gpu_limit_bytes')
+        def sampled_part():
+            return 'refine' if metrics.get('sample_stage') == 'refine' else 'first'
+        def usual_step():
+            # Only asked for where other programs hold the card: it reads the records of earlier videos.
+            if 'usual_step' not in usual:
+                from .group_trial import usual_seconds
+                planned = request.get('first_pass_policy') or {}
+                usual['usual_step'] = usual_seconds(request['output'], planned.get('geometry') or request['geometry'], request.get('gpu_uuid'))
+            return usual['usual_step'] if sampled_part() == 'first' else None
+        usual = {}
+        def loosen(stage, seconds=None):
+            # A later attempt keeps its placement and its limit; the limit alone goes up again when other programs
+            # leave the card, or when a step under it takes no less than over the budget.
+            if loosening is None:
+                return
+            if stage == 'sample':
+                loosening.slower_than_over(seconds, sampled_part())
+            if not metrics['device_memory']['held_budget'].get('lifted'):
+                loosening.set_ceiling(None if stage == 'decode' else sampling_limit)
+                loosening.refresh(stage, confirm=stage != 'sample')
+            if resident is not None:
+                resident.gpu_budget = min(resident_budget, loosening.limit)
+        if (metrics['device_memory'].get('held_budget') or {}).get('applied') and not request.get('dynamic_gpu_budget'):
+            from .gpu_budget import LiveGPUBudget
+            loosening = LiveGPUBudget(torch, metrics['device_memory'],
+                min(request['gpu_budget_bytes'], request.get('gpu_capacity_bytes', metrics['device_memory']['device_total_bytes'])),
+                request.get('gpu_reserve_bytes', 0), grow_only=True)
         if request.get('dynamic_gpu_budget') and metrics['device_memory'].get('windows_allocator_limit_enforced'):
             from .gpu_budget import LiveGPUBudget
             reserve = request.get('gpu_reserve_bytes', 0)
             live_budget = LiveGPUBudget(torch, metrics['device_memory'],
-                request.get('gpu_capacity_bytes', metrics['device_memory']['device_total_bytes']) - reserve, reserve)
+                request.get('gpu_capacity_bytes', metrics['device_memory']['device_total_bytes']) - reserve, reserve,
+                usual_step=usual_step, keep=request.get('retries', True))
             live_budget.set_ceiling(sampling_limit)
 
-        def refresh_budget(stage, reclaim=None, workspace=None, confirm=False):
+        def refresh_budget(stage, reclaim=None, workspace=None, confirm=False, fewer=None):
             def release(target):
                 if reclaim is not None:
                     reclaim(target)
@@ -166,7 +209,9 @@ def generate(request, resident=None):
                         if role != 'engine' or stage == 'decode':
                             resident.drop(role, 'Live GPU budget decreased')
             live_budget.set_ceiling(None if stage == 'decode' else sampling_limit)
-            limit = live_budget.refresh(stage, release, workspace=workspace, confirm=confirm)
+            seconds = getattr(getattr(refresh_budget, 'pressure', None), 'step_seconds', None) if stage == 'sample' else None
+            live_budget.over_step(seconds, sampled_part())
+            limit = live_budget.refresh(stage, release, workspace=workspace, confirm=confirm, seconds=seconds, fewer=fewer)
             if resident is not None:
                 resident.gpu_budget = limit
             return limit
@@ -191,6 +236,7 @@ def generate(request, resident=None):
             from types import SimpleNamespace
             refresh_budget.pressure = SimpleNamespace(local=live_budget.local_memory, release=release_idle,
                                                       limit=lambda: live_budget.limit, held=torch.cuda.memory_reserved,
+                                                      usual_step=live_budget.usual_step, cut=live_budget.cut,
                                                       trial=request.get('group_trial'))
         if resident is not None:
             # Idle models stay beside sampling only where the device holds both,
@@ -198,6 +244,7 @@ def generate(request, resident=None):
             resident.device_free = live_budget.device_free if live_budget is not None else None
             resident.device_reserve = request.get('gpu_reserve_bytes', 0) if live_budget is not None else 0
             limit = metrics['device_memory'].get('effective_allocator_limit_bytes')
+            resident_budget = resident.gpu_budget
             if limit is not None:
                 resident.gpu_budget = min(resident.gpu_budget, limit)
         save(request['metrics'], metrics)
@@ -418,12 +465,16 @@ def generate(request, resident=None):
                            load_breakdown=({'resident_lookup_seconds': loaded_seconds} if reused else engine.load_breakdown), phase='sample',
                            load_peak_allocated_bytes=torch.cuda.max_memory_allocated(),
                            load_peak_reserved_bytes=torch.cuda.max_memory_reserved())
+            from .host_give import Desk
+            engine.host_desk = host_desk = Desk(request['metrics'])
             if live_budget is not None:
                 refresh_budget('load')
             if resident is not None:
                 metrics['resident_admission'] = list(resident.decisions)
             save(request['metrics'], metrics)
             print(json.dumps({'event': 'loaded', 'seconds': loaded_seconds, 'resident_cache_hit': reused}), flush=True)
+            if resident is not None:
+                resident.set_aside()
             foreign_sample_bytes = 0
             if resident is not None:
                 from .resident_models import gpu_bytes
@@ -450,6 +501,9 @@ def generate(request, resident=None):
                     decode_read_ahead.result['load_read_bytes_per_second'] = round(decode_read_ahead.load_read_rate)
             from .sampling_memory import SamplingMemory
             memory_diagnostics = SamplingMemory(torch, Path(request['output']).with_suffix('.sampling-memory.json')).start()
+            def step_done(value):
+                memory_diagnostics.complete(value)
+                loosen('sample', value)
             from . import frame_preview
             if not request.get('capacity_trial', False):
                 frame_preview.configure(Path(request['output']).parent, decoder_bytes=request.get('preview_decoder_bytes', 0))
@@ -512,8 +566,8 @@ def generate(request, resident=None):
                         if 'signal' in held:
                             from .video_state import identity as data_identity
                         identity['held'] = data_identity(held)
-                    return dict(step_state=StepState(step_path(artifacts), identity, engine.steps,
-                                                    grouping=step_grouping(request, first_options)))
+                    keeping[0] = StepState(step_path(artifacts), identity, engine.steps, grouping=step_grouping(request, first_options))
+                    return dict(step_state=keeping[0])
                 except (OSError, KeyError, ValueError, TypeError) as error:
                     metrics['step_resume_error'] = str(error)
                     return {}
@@ -610,6 +664,7 @@ def generate(request, resident=None):
                                 upscaler_ahead = UpscalerAhead(request.get('upscaler_checkpoint'), sampling_plan['base_steps'], resident.ram_fits)
                             def first_step_done(value):
                                 memory_diagnostics.complete(value)
+                                loosen('sample', value)
                                 if upscaler_ahead is not None:
                                     upscaler_ahead.step_done()
                             latents, audio, first = engine.sample(request['conditioning'], request['seed'],
@@ -648,6 +703,7 @@ def generate(request, resident=None):
                                                  dict(event='latent_upscale', completed_steps=sampling_plan['total_steps'] - sampling_plan['refine_steps'],
                                                       total=sampling_plan['total_steps'])):
                                 tick = time.perf_counter()
+                                loosen('upscale')
                                 if live_budget is not None:
                                     refresh_budget('upscale', confirm=True)
                                 need = upscale_workspace(sampling_plan['upscale_target']) if sampling_plan['upscaler_sha256'] else 0
@@ -659,7 +715,8 @@ def generate(request, resident=None):
                                     resident.make_room('latent_upscaler', need, ram_need=UPSCALER_HOST_BYTES, bounded_ram=True)
                                 torch.cuda.empty_cache()
                                 def upscale_available():
-                                    free, _ = torch.cuda.mem_get_info()
+                                    from .room import free as free_now
+                                    free = free_now(torch=torch)
                                     budget = metrics['device_memory'].get('effective_allocator_limit_bytes') or request['gpu_budget_bytes']
                                     return min(free - request.get('gpu_reserve_bytes', 0), budget - torch.cuda.memory_allocated())
                                 available = upscale_available()
@@ -728,6 +785,7 @@ def generate(request, resident=None):
                             if released(engine):
                                 tick = time.perf_counter()
                                 engine, _ = resident.engine(request, factory) if resident is not None else (factory(), False)
+                                engine.host_desk = host_desk
                                 reload_seconds = time.perf_counter() - tick
                                 metrics['load_seconds'] += reload_seconds
                                 metrics['load_breakdown']['two_pass_reload_seconds'] = reload_seconds
@@ -787,6 +845,7 @@ def generate(request, resident=None):
                                      lora=bool(manifest.get('online_lora')))
                         head_need = windows_int8_refinement_head_need(engine.config, canvas, **guard)
                         second_compute = None
+                        loosen('refine')
                         if live_budget is not None:
                             refresh_budget('refine', confirm=True)
                         if head_need is not None:
@@ -815,6 +874,7 @@ def generate(request, resident=None):
                                         save_refine_progress({'video': rows, 'step': done, 'step_seconds': carried + list(seconds),
                                                               'seed': restart_seed, 'geometry': canvas,
                                                               'refine_provenance': refine_identity}, artifacts, torch)
+                                        metrics['refine_steps_saved'] = done
                                     except (OSError, RuntimeError, ValueError) as error:
                                         metrics['refine_progress_error'] = str(error)
                                 refine_options['refine_checkpoint'] = refine_checkpoint
@@ -829,7 +889,7 @@ def generate(request, resident=None):
                             refine_schedule=sampling_plan.get('refine_schedule'),
                             compute_options=second_compute,
                             final_step_callback=None if decoder_cached or decode_ahead.loads_decoder else read_decoder_ahead,
-                            step_callback=memory_diagnostics.complete, sampling_complete_callback=refined_complete,
+                            step_callback=step_done, sampling_complete_callback=refined_complete,
                             progress_offset=sampling_plan['total_steps'] - sampling_plan['refine_steps'], progress_total=sampling_plan['total_steps'],
                             gpu_reserve_bytes=request.get('gpu_reserve_bytes', 0),
                             budget_refresh=refresh_budget if live_budget is not None else None)
@@ -845,7 +905,7 @@ def generate(request, resident=None):
                         **({'continuation': single_context} if single_context is not None else {}),
                         frames=canvas.get('frames', 243), width=canvas.get('width', 1344), height=canvas.get('height', 768),
                         final_step_callback=None if decoder_cached else read_decoder_ahead,
-                        step_callback=memory_diagnostics.complete, sampling_complete_callback=sampling_complete,
+                        step_callback=step_done, sampling_complete_callback=sampling_complete,
                         gpu_reserve_bytes=request.get('gpu_reserve_bytes', 0),
                         budget_refresh=refresh_budget if live_budget is not None else None)
                     if region_data is not None:
@@ -871,9 +931,11 @@ def generate(request, resident=None):
                         latents, audio, sampled = redo_audio.draw(redo_pass, redo_latents, redo_frames, request['seed'])
                         audio = audio.to('cuda')
             finally:
+                host_desk.done()
                 frame_preview.clear()
                 metrics['sampling_memory'] = memory_diagnostics.close()
             metrics.update(sampled)
+            plugin_in_pass.end_video()
             metrics.pop('sample_metrics_scope', None)
             base = engine.base
             if pixel_head:
@@ -914,6 +976,7 @@ def generate(request, resident=None):
             metrics.pop('sample_finalize_phase', None)
             metrics['decode_phase'] = 'decoder_admission'
         metrics['phase'] = 'decode'
+        loosen('decode')
         if live_budget is not None:
             refresh_budget('decode', confirm=True)
             if engine is not None:
@@ -927,6 +990,15 @@ def generate(request, resident=None):
             foreign_decode_bytes = sum(gpu_bytes(entry['model']) for role, entry in resident.entries.items()
                                        if role not in ('video_vae', 'audio_vae'))
         torch.cuda.reset_peak_memory_stats()
+        def beside_decoder(size, spared=('video_vae', 'audio_vae')):
+            """Models this decode does not use leave the card until `size` bytes are free."""
+            held = torch.cuda.memory_allocated()
+            for role in tuple(resident.entries):
+                if held - torch.cuda.memory_allocated() >= size:
+                    break
+                if role not in spared:
+                    resident.drop(role, 'Other programs took video memory while decoding')
+        decoder_way = {} if resident is None or live_budget is None else dict(give_way=beside_decoder)
         def decode_phase(name):
             metrics['decode_phase'] = name
             if resident is not None:
@@ -946,7 +1018,9 @@ def generate(request, resident=None):
             from .dwd_decode import pixels_to_file
             metrics.update(pixels_to_file(*pixel_features, audio, request['output'], base=base, adapter=pixel_adapter,
                                           artifacts_dir=artifacts, phase_callback=decode_phase, model_cache=resident,
-                                          output_size=output_size, large=pixel_large))
+                                          output_size=output_size, large=pixel_large,
+                                          # Without the video decoder: this one draws no picture with it.
+                                          give_way=(lambda size: beside_decoder(size, ('audio_vae',))) if decoder_way else None))
             pixel_features = None
             if artifacts:
                 from .step_resume import discard
@@ -964,7 +1038,7 @@ def generate(request, resident=None):
             try:
                 metrics.update(decode_to_file(latents, audio, str(drawn), base=base, artifacts_dir=artifacts,
                     model_cache=resident, phase_callback=decode_phase, ram_budget_bytes=request.get('ram_budget_bytes'),
-                    **decoder))
+                    **decoder_way, **decoder))
                 decode_phase('region_compose')
                 if region.get('state') is not None:
                     metrics['region_edit'].update(video_state.put_back(drawn, region, region_clip,
@@ -984,7 +1058,7 @@ def generate(request, resident=None):
                                           if continuation is not None and continuation_data is not None and original_audio is None else {}),
                                        model_cache=resident, phase_callback=decode_phase, output_size=output_size,
                                        **({'decoded_sound': decoded_sound} if decoded_sound is not None else {}),
-                                       ram_budget_bytes=request.get('ram_budget_bytes'), **decoder))
+                                       ram_budget_bytes=request.get('ram_budget_bytes'), **decoder_way, **decoder))
         if continuable and continuation_data is not None:
             if continuation is not None:
                 # Every continuation of a film carries its first frame on, used or not: a later
@@ -1050,6 +1124,12 @@ def generate(request, resident=None):
         from .finite_steps import NotFinite
         if isinstance(error, NotFinite):
             metrics['failure']['not_finite'] = error.record
+        else:
+            try:
+                from .step_resume import steps_kept
+                metrics['steps_kept'] = steps_kept(metrics, keeping[0])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass    # how many are kept is only said
         from .runtime_libraries import mismatch, diagnose
         if mismatch(error):
             metrics['failure']['runtime_libraries'] = diagnose()
@@ -1060,6 +1140,9 @@ def generate(request, resident=None):
         if isinstance(error, torch.cuda.OutOfMemoryError):
             metrics['failure'].update(kind='gpu_oom', outcome='resource_failure', retryable=True)
             metrics['failure']['device_memory'] = metrics.get('device_memory', {})
+        if metrics.get('phase') == 'decode' and metrics['failure']['kind'] != 'cuda_error':
+            from . import room
+            metrics['decode_memory'] = room.facts()
         # Write the first failure before any cleanup CUDA call: the device may
         # no longer be readable and that secondary error is not its cause.
         if resident is not None:
@@ -1067,10 +1150,12 @@ def generate(request, resident=None):
         save(request['metrics'], metrics)
         raise
     finally:
+        watching.close()
         if resident is not None:
             resident.device_free, resident.device_reserve = None, 0
-        if live_budget is not None:
-            live_budget.close()
+        for budget in (live_budget, loosening):
+            if budget is not None:
+                budget.close()
         if resident is not None:
             metrics['resident_admission'] = list(resident.decisions)
         from .adaptive import classify_failure
@@ -1115,6 +1200,9 @@ def generate(request, resident=None):
         save(request['metrics'], metrics)
         if cleanup_error is not None and original_error is None:
             raise cleanup_error
+
+
+generate = on_one_stack(generate)
 
 
 if __name__ == '__main__':

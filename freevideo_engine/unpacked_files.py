@@ -20,8 +20,9 @@ _held = []
 
 def folder():
     """The folder this launcher unpacked itself into, or None."""
+    from . import start_program         # files that were kept lie in the installation, where nothing clears them
     place = getattr(sys, '_MEIPASS', None)
-    if os.name != 'nt' or not getattr(sys, 'frozen', False) or not place or not Path(place).name.startswith('_MEI'):
+    if os.name != 'nt' or not getattr(sys, 'frozen', False) or not place or not Path(place).name.startswith('_MEI') or start_program.used() is not None:
         return None
     return Path(place)
 

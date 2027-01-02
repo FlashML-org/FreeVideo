@@ -5,7 +5,7 @@ node takes the graphics card, from Hugging Face or the ModelScope mirror, checke
 """
 from pathlib import Path
 
-from freevideo_engine import cutout_model as models
+from freevideo_engine import cutout_model as models, room
 
 SIZE = 1024
 SEEN = 26        # of 255: a cutout with nothing more solid than this in it shows nothing
@@ -17,14 +17,31 @@ def fetch(api, row):
     return api.download(row['urls'], row['sha256'], row['bytes'], mirror=models.MIRROR + row['file'], name=row['file'])
 
 
-def _free_graphics():
+def _graphics():
+    """What this card can give the network at all: which one is used shows in the cutout, so it does not go by what other
+    programs hold just now."""
     try:
-        import torch
-        if torch.cuda.is_available():
-            return torch.cuda.mem_get_info()[0]
+        return room.most()
     except Exception:
-        pass
-    return None
+        return None
+
+
+def made(variant, device, path, out, api=None, loaded=lambda: None, weights=None):
+    """The cutout, on `device`; on the processor where the card turns out not to have the room (the same network)."""
+    def run_on(where):
+        network = load(variant, where, api, weights)      # most of the time: the model read from disk
+        loaded()
+        return cut(path, out, network, where)
+    if device == 'cuda':
+        try:
+            with room.limited():
+                return run_on(device)
+        except Exception as error:
+            if not room.card_full(error):
+                raise
+        # Outside the handler, so that the network that did not fit is let go.
+        room.budget.empty()
+    return run_on('cpu')
 
 
 def build(make, state):
@@ -118,11 +135,10 @@ HINT = dict(en="Cuts out an image's subject as a transparent PNG", zh='取出图
 
 def register(api):
     def run(values, context):
-        variant, device = models.pick(_free_graphics(), models.here() or ('full', 'light'))
-        network = load(variant, device, api)      # most of the time: the model read from disk
-        getattr(context, 'progress', lambda fraction: None)(.7)
+        variant, device = models.pick(_graphics(), models.here() or ('full', 'light'))
         try:
-            return {'cutout': cut(values['image'], context.out, network, device)}
+            report = getattr(context, 'progress', lambda fraction: None)
+            return {'cutout': made(variant, device, values['image'], context.out, api, lambda: report(.7))}
         except Nothing:
             raise context.refuse(WORDS['nothing'], at='image') from None
 

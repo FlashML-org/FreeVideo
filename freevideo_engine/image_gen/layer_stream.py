@@ -87,7 +87,8 @@ def _place(layer, name, value):
 class DiskLayerStream:
     """Serve ``layers`` (modules with the same parameter shapes) from ``index``; ``key(i, name)`` names a tensor."""
 
-    def __init__(self, layers, index, key, device, ahead=READ_AHEAD, threads=READ_THREADS, keep=()):
+    def __init__(self, layers, index, key, device, ahead=READ_AHEAD, threads=READ_THREADS, keep=(), placed=False):
+        # ``placed``: every layer lies whole on the card already; those in ``keep`` stay as they are, the others let go.
         self.layers, self.index, self.key, self.device = list(layers), index, key, torch.device(device)
         self.ahead, self.bytes_read = ahead, 0
         self.pin_failed = False
@@ -129,12 +130,42 @@ class DiskLayerStream:
         self.handles = []
         for i, layer in enumerate(self.layers):
             if i in self.keep:
-                self._load_kept(i)
+                if not placed:
+                    self._load_kept(i)
                 continue
-            for name, param in stored_tensors(layer).items():
-                _place(layer, name, torch.empty(0, device=self.device, dtype=param.dtype))
-            self.handles.append(layer.register_forward_pre_hook(self._before(i)))
-            self.handles.append(layer.register_forward_hook(self._after(i)))
+            self._serve(i, placed)
+
+    def _serve(self, i, held=False):
+        """From now on layer ``i`` is read each time it runs. ``held``: its weights are on the card and go."""
+        layer = self.layers[i]
+        for name, param in stored_tensors(layer).items():
+            empty = torch.empty(0, device=self.device, dtype=param.dtype)
+            if held:
+                param.data = empty      # the same tensor object: what else knows it (a LoRA) still does
+            else:
+                _place(layer, name, empty)
+        self.handles.append(layer.register_forward_pre_hook(self._before(i)))
+        self.handles.append(layer.register_forward_hook(self._after(i)))
+
+    def keep_only(self, count):
+        """Between two passes: of the layers that stay on the card only ``count`` do from now on, spread as evenly as they were.
+        Where a layer lives never changes what it computes. Returns how many stay."""
+        here = sorted(self.keep)
+        count = max(0, min(int(count), len(here)))
+        stay = {here[int((k + .5) * len(here) / count)] for k in range(count)}
+        for i in here:
+            if i in stay:
+                continue
+            params = stored_tensors(self.layers[i])
+            kind = tuple((n, tuple(p.shape), p.dtype) for n, p in params.items())
+            if kind not in self.free:
+                continue        # no buffers of its shape: every other layer of this kind stays too
+            self.keep.discard(i)
+            self.kinds[i] = kind
+            self._serve(i, held=True)
+        self.order = [i for i in range(len(self.layers)) if i not in self.keep]
+        self.pos = {i: p for p, i in enumerate(self.order)}
+        return len(self.keep)
 
     def _wants_pinned(self):
         return self.device.type == 'cuda'

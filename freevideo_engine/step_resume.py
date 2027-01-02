@@ -61,6 +61,7 @@ class StepState:
         self.start = 0
         self.previous_seconds = []
         self.finished = 0
+        self.written = 0        # the step the file on disk goes on after
         self._rows = {}
         self._hook = None
         self._verified = set()
@@ -111,7 +112,7 @@ class StepState:
         self.resume, self.start = saved, done
         self.mixed = saved.get('mixed') is True or grouping != self.grouping
         self.previous_seconds = [float(seconds) for seconds in saved['step_seconds']]
-        self.finished = done
+        self.finished = self.written = done
         return saved
 
     def scheduler(self, shift=12., **options):
@@ -194,6 +195,7 @@ class StepState:
             import torch
             torch.save(value, temporary)
             shared_file.replace(temporary, self.path)
+            self.written = value['completed']
         except Exception as error:
             # Saving is an optimization: without it a retry starts over. A failed
             # write is an OSError from the rename but a RuntimeError from torch.save.
@@ -254,6 +256,17 @@ class StepState:
 
 def step_path(artifacts):
     return Path(artifacts) / 'first-pass-step.pt'
+
+
+def steps_kept(metrics, state=None):
+    """After how many steps of its video another try goes on, by what this one wrote down: all, the first pass and some of the second's, or some of the first."""
+    from .two_pass import steps
+    plan = metrics.get('sampling_plan')
+    if metrics.get('sampling_checkpoint_complete') is True or metrics.get('sampling_reused') is True:
+        return steps(plan)
+    if metrics.get('refine_checkpoint_complete') is True or metrics.get('first_pass_reused') is True:
+        return plan['base_steps'] + max(metrics.get('refine_steps_saved') or 0, (metrics.get('refine_resume') or {}).get('steps_reused') or 0)
+    return state.written if state is not None else 0
 
 
 def discard(artifacts):

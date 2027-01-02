@@ -12,7 +12,24 @@ import re
 
 METADATA_BYTES = 16 * 1024  # what a job's metadata may take (agent/schema.py), counted by size
 FRAME_BYTES = 15 * 1024  # of them, for the people
-_LABEL = re.compile(r'\s*\(\s*<Picture (\d+)>\s*\)|(,?\s+(?:(?:as )?(?:shown|seen|pictured) )?(?:from|in) )?<Picture (\d+)>')
+_LABEL = re.compile(r'\s*\(\s*<Picture (\d+)>\s*\)|(,?\s+(?:(?:as )?(?:shown|seen|pictured) )?(?:from|as in|in) )?[ \t]*<Picture (\d+)>')
+# A label that only points, behind the noun phrase a preposition has already ("are visible through the window panes <Picture 1>."). Two
+# words behind the article may be a noun and the verb the label is the object of ("the girl on the left wears <Picture 1>."): they
+# are a noun phrase where the sentence has its verb before. Whatever else stands there is a sentence the label belongs to.
+_POINTS = re.compile(r'(?:^|[\s(])(?:about|above|across|against|along|around|at|behind|below|beneath|beside|between|by|from|in|inside|into|near|of|on|onto|outside|over|through|'
+                     r'to|toward|towards|under|with|within) (?:the|a|an|his|her|its|their|this|that|these|those) ([a-z-]+)(?: ([a-z-]+))?$')
+_SAID = re.compile(r'\b(?:is|are|was|were)\b')
+_NO_NOUN = re.compile(r'(?:\w*(?:ing|ed)|that|which|who|as|like|and|or|but|than|hold|holds|wear|wears|carry|carries|show|shows|match|matches|resemble|resembles|follow|'
+                      r'follows|use|uses|have|has|is|are|was|were|see|sees|put|puts|take|takes|keep|keeps|copy|copies|about|above|across|against|along|around|at|behind|below|'
+                      r'beneath|beside|between|by|from|in|inside|into|near|of|off|on|onto|outside|over|through|to|toward|towards|under|with|within)\Z')
+
+
+def _points(before, after):
+    """Whether a label between these words only points there, so that the sentence is whole without it. Unsure is no."""
+    found = _POINTS.search(before) if after in ('', '.', ',', ';', ':', ')', '\n') else None
+    words = [word for word in found.groups() if word] if found else []
+    return (bool(words) and not any(_NO_NOUN.match(word) for word in words)
+            and (len(words) == 1 or bool(_SAID.search(re.split(r'[.!?;\n]', before[:found.start()])[-1]))))
 
 
 def placed(text, labels):
@@ -27,7 +44,9 @@ def placed(text, labels):
             return found[0]
         if labels[name]:
             return found[0].replace(name, labels[name])
-        return '' if found[1] or found[2] else 'the reference picture'
+        if found[1] or found[2]:
+            return ''
+        return '' if _points(text[:found.start()], text[found.end():found.end() + 1]) else found[0].replace(name, 'the reference picture')
     return _LABEL.sub(put, text)
 
 
@@ -60,13 +79,19 @@ def shared_with(spec):
     return prompt[-length:] if isinstance(prompt, str) and type(length) is int and length > 0 else ''
 
 
-def said(text, names, instead, rows, continued):
-    """The text with its @Name mentions written out for the reference rows sent (cast_mention.expand_cast)."""
+def named(text, names, instead, also=None):
+    """The text with the @Names that `instead` has another word for changed to it; `also`: cast_mention.other_handles."""
     from .agent import cast_mention
-    for start, end, name in reversed(cast_mention.mention_ranges(text, names)):
+    for start, end, name in reversed(cast_mention.mention_ranges(text, names, also)):
         if name in instead:
             text = text[:start] + instead[name] + text[end:]
-    return cast_mention.expand_cast(text, rows, continued=continued)
+    return text
+
+
+def said(text, names, instead, rows, continued, also=None):
+    """The text with its @Name mentions written out for the reference rows sent (cast_mention.expand_cast); `also`: other_handles."""
+    from .agent import cast_mention
+    return cast_mention.expand_cast(named(text, names, instead, also), rows, continued=continued)
 
 
 def size(value):
@@ -142,7 +167,7 @@ def finished(text, kept, shared=''):
     people = kept.get('people')
     if isinstance(people, dict) and '@' in text:
         try:
-            text = said(text, people['names'], people['instead'], people['rows'], people['continued'])
+            text = said(text, people['names'], people['instead'], people['rows'], people['continued'], people.get('also'))
         except (KeyError, TypeError, AttributeError, StopIteration):  # not this build's data: the words as written
             return text
     return text

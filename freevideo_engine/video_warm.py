@@ -22,6 +22,8 @@ from pathlib import Path
 from .log_tail import tail as log_tail
 
 LEVELS = ('light', 'full')
+# What placing the text encoder says where not all of it is on the card (encode_worker, idle_encoder).
+NOT_PLACED = ('skipped', 'partial', 'released', 'failed')
 MODES = ('eager', 'conservative')
 # A video waits for a preload of its own video model under way while the preload moves: the worker's memory, the bytes
 # it read or the card memory it holds change by PROGRESS_BYTES, or its log grows. Weights often go from the file cache
@@ -364,8 +366,10 @@ class VideoWarmer:
             self.last = dict(state='failed', reason=type(error).__name__)
 
     def read_ahead(self, root, machine, *, encoder, decoder=False, settings=None):
-        from .encoder_prewarm import IDLE
-        files = (encoder_file(machine) if encoder else []) + video_files(machine)
+        from .encoder_prewarm import IDLE, found_in_memory
+        files = [item for item in encoder_file(machine) if found_in_memory(item)] if encoder else []
+        encoder = bool(files)
+        files += video_files(machine)
         extra, skipped = decoder_files(machine, settings) if decoder else ([], None)
         # After the video model's files: where memory is short the read stops with them (partial reads).
         files += extra
@@ -453,7 +457,14 @@ class VideoWarmer:
             if on_card:
                 placed = dict(state='kept', reason='The encoder is already on the card')
             else:
-                placed = self.place(endpoint, machine, environment, descriptor, halt)
+                from .policy import ResourceBudgetError
+                try:
+                    placed = self.place(endpoint, machine, environment, descriptor, halt)
+                except ResourceBudgetError:
+                    if preloaded_engine(video_model) is None:
+                        raise
+                    # A small card, full with the video model: the encoder comes with the video, and what is left to do here goes on.
+                    placed = dict(state='skipped', reason='no_room_beside_the_video_model')
             if video_model is not None:
                 placed = dict(placed, video_model=video_model, video_model_first=True)
             elif halt.is_set():
@@ -478,8 +489,9 @@ class VideoWarmer:
         self.wait_for_file_read(halt)
         if halt.is_set():
             return dict(placed, state='cancelled', **fast)
-        # An encoder that would have filled the card is read into memory first: the first video then takes it from there.
-        read = self.read_ahead(root, machine, encoder=placed.get('crowds') is True, decoder=True, settings=settings)
+        # An encoder that is not on the card is read into memory: the first video then takes it from there. Only now, when the
+        # engine has started and the card is loaded: the two at once are the heaviest moment of a start.
+        read = self.read_ahead(root, machine, encoder=placed.get('state') in NOT_PLACED, decoder=True, settings=settings)
         return dict(placed, video_files=read['state'], decoder_read=read.get('decoder_read', False), **fast,
                     **({'decoder_skipped': read['decoder_skipped']} if read.get('decoder_skipped') else {}))
 

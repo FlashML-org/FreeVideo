@@ -20,6 +20,7 @@ import numpy as np
 import torch
 from safetensors import safe_open
 
+from .. import room
 from ..music_detok import detok_name
 
 SAMPLE_RATE = 48000
@@ -467,17 +468,24 @@ class MusicPipeline:
         if hasattr(self, "decode_chunk_size"):
             return self.decode_chunk_size
         if self.device.type == "cuda":
-            free, _ = torch.cuda.mem_get_info(self.device)
-            free += torch.cuda.memory_reserved(self.device) - torch.cuda.memory_allocated(self.device)
             # Choose the official chunk for the equivalent fully resident model.
-            # Keep it across offload modes and allocator caps: changing temporal
-            # windows changes VAE numerics. Only one VAE window is live at a time.
-            free -= sum(size for kind, size in self.component_bytes.items() if kind not in self.components)
-            gib = free / 2**30
+            # Keep it across offload modes: changing temporal windows changes
+            # VAE numerics. So it goes by the card and not by what other programs
+            # hold of it now; what does not fit then is taken smaller (_decode).
+            gib = (room.most(self.device) - sum(self.component_bytes.values())) / 2**30
             return 512 if gib >= 24 else 384 if gib >= 16 else 256 if gib >= 12 else 128
         return 256
 
     def _decode(self, vae, latents):
+        from ..card_again import again
+
+        def smaller():
+            less = [size for size in (384, 256, 128) if size < min(self.decode_chunk_size, latents.shape[-1])]
+            self.decode_chunk_size = less[0] if less else self.decode_chunk_size
+            return bool(less)
+        return again(lambda: self._decoded(vae, latents), self.device, smaller=smaller)
+
+    def _decoded(self, vae, latents):
         chunk_size, overlap = self._chunk_size(), 64
         while chunk_size - 2 * overlap <= 0 and overlap > 4:
             overlap //= 2
@@ -496,6 +504,7 @@ class MusicPipeline:
             trim_end = int(round((end - core_end) * factor))
             pieces.append(chunk[:, :, trim_start:chunk.shape[-1] - trim_end].cpu())
             del chunk
+            room.beat('decode', len(pieces), 'chunk', left=-(-latents.shape[-1] // stride) - len(pieces))
         audio = torch.cat(pieces, dim=-1)
         # Official >=24 GiB decode keeps waveforms on CUDA for the peak limiter.
         return audio.to(self.device) if chunk_size == 512 else audio

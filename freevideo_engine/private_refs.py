@@ -455,9 +455,19 @@ SWEEP_DELAY = 120.
 SWEEP_EVERY = 24 * 3600.
 
 
+_context = None
+
+
+def context():
+    """run_sweep's arguments as this service has them, or None before it is set up."""
+    return _context() if _context is not None else None
+
+
 def start_sweeps(context, *, delay=SWEEP_DELAY, every=SWEEP_EVERY):
     """At startup, after ``delay`` seconds, and then once a day. ``context()`` returns run_sweep's arguments."""
     import threading
+    global _context
+    _context = context
 
     def loop():
         wait = delay
@@ -563,6 +573,45 @@ def clean(context, tokens, *, root=None, now=None):
         scrub_draft(context.get('user_root'), context['input_root'])
     logging.info('[FreeVideo] Private file cleanup confirmed by the user: %d files, %.1f MB.', removed, freed / 1e6)
     return dict(removed=removed, freed_bytes=freed)
+
+
+def material(input_root, wanted):
+    """The files of FreeVideo's own in the input folder behind these tokens, as candidates() lists them. A production's
+    folder is not one work's material."""
+    from . import private_store
+    return [row for row in private_store.candidates(input_root) if row['kind'] != 'agent' and (row['kind'], row['key']) in wanted]
+
+
+def release_now(context, wanted, *, root=None):
+    """Remove the material of a work that has gone, without waiting for its grace. Returns the tokens that stay: those
+    another record uses, and those an open page still shows or that could not be removed just now."""
+    from . import private_store
+    private_store.let_go(wanted)
+    since = private_store.mark()
+    held = scan(output_root=context.get('output_root'), user_root=context.get('user_root'), queue=context.get('queue'),
+                extra=context.get('extra', ()), roots=context.get('roots', ()), canvas=context.get('canvas'))
+    for record in private_store.owners(root).values():
+        held.update(private_store.classify(r) for r in record['refs'])
+    shown, used, waiting, removed = private_store.pinned(root=root), set(), set(), 0
+    with private_store.LOCK:
+        for row in material(context['input_root'], wanted):
+            token = (row['kind'], row['key'])
+            if token in held:
+                used.add(token)
+                continue
+            if token in shown or private_store.claimed(token, since):
+                waiting.add(token)
+                continue
+            if row['kind'] == 'upload':
+                status, _, _ = private_store.remove_upload(context['input_root'], row['key'])
+            else:
+                status, _ = private_store.safe_remove(context['input_root'], row['path'])
+            removed += status == 'removed'
+            if status not in ('removed', 'gone'):
+                waiting.add(token)
+    if removed:
+        scrub_draft(context.get('user_root'), context['input_root'])
+    return used, waiting
 
 
 LEGACY_SUFFIXES = ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')

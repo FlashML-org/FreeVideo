@@ -29,6 +29,21 @@
         "tr": "Videoyu GIF olarak kaydet",
         "uk": "Зберегти відео як GIF"
       },
+      "note": {
+        "en": "Use your own video, pick a format, then choose \"Generate\".",
+        "zh-Hans": "换成自己的视频，选好格式，点“生成”。",
+        "zh-Hant": "換成自己的影片，選好格式，點一下「生成」。",
+        "de": "Verwenden Sie Ihr eigenes Video, wählen Sie ein Format und dann „Generieren“.",
+        "es": "Use su propio video, elija un formato y luego \"Generar\".",
+        "fr": "Utilisez votre propre vidéo, choisissez un format, puis « Générer ».",
+        "pt-BR": "Use seu próprio vídeo, escolha um formato e depois \"Gerar\".",
+        "id": "Gunakan video Anda sendiri, pilih format, lalu pilih “Hasilkan”.",
+        "it": "Usare un proprio video, scegliere un formato, poi “Genera”.",
+        "pl": "Użyj własnego wideo, wybierz format, a potem „Generuj”.",
+        "ru": "Возьмите свое видео, выберите формат и нажмите «Создать».",
+        "tr": "Kendi videonuzu kullanın, bir biçim seçin ve “Üret” düğmesine basın.",
+        "uk": "Візьміть своє відео, виберіть формат і натисніть «Згенерувати»."
+      },
       "picture": "workflows/gif.webp",
       "media": {
         "c0": {

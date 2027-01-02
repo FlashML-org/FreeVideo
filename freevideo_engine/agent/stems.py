@@ -13,8 +13,9 @@ NAMES = ('dialogue', 'music', 'ambience')
 
 def _busy(jobs):
     # A chain, or what the queue's GPU activity register knows: the host's queue, a picture, the prompt model.
+    from ..card_wait import aside
     from ..locking import sound_on_card
-    return jobs.runner_busy() or jobs.activity.busy('video', 'image', 'vlm') or sound_on_card() is not None
+    return not aside() and (jobs.runner_busy() or jobs.activity.busy('video')) or jobs.activity.busy('image', 'vlm') or sound_on_card() is not None
 
 
 def run_stems(jobs, row, *, poll=.5):

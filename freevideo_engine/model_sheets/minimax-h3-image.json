@@ -1,0 +1,260 @@
+{
+ "schema": 1,
+ "id": "minimax-h3-image",
+ "label": "MiniMax H3 Image",
+ "kind": "image",
+ "sound": false,
+ "license": {
+  "name": "MiniMax-H3-Image Community License Agreement",
+  "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE",
+  "consent": false,
+  "words": {
+   "en": "MiniMax-H3-Image Community License Agreement",
+   "zh": "MiniMax-H3-Image 社区许可协议"
+  },
+  "note": {
+   "en": "The MiniMax-H3-Image Community License Agreement grants rights only outside the European Union, the United Kingdom, the Republic of Korea and the United States, and restricts how the model and its outputs may be used (for example, content posted publicly must be disclosed as AI-generated, and outputs may not be used to improve other AI models). See the agreement and its Exhibit A.",
+   "zh": "MiniMax-H3-Image 社区许可协议只授权在欧盟、英国、韩国和美国以外的地区使用，并对模型及其生成内容的用途有限制（例如公开发布生成的内容时须标明由 AI 生成，生成的内容不得用于改进其他 AI 模型），详见协议原文及附件 A。"
+  }
+ },
+ "files": [
+  {
+   "file": "h3-image/vae/minimax_h3_image_vae_fp16.safetensors",
+   "repo": "Comfy-Org/MiniMax-H3-Image",
+   "revision": "892de7cb61df49753bf15145a711154803a355cb",
+   "bytes": 1168505312,
+   "sha256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af",
+   "remote_file": "vae/minimax_h3_image_vae_fp16.safetensors",
+   "modelscope": {
+    "repo": "Comfy-Org/MiniMax-H3-Image",
+    "revision": "3ac0aa07812820d67ccd1f7c00c33553ffebeec1"
+   }
+  },
+  {
+   "file": "h3-image/LICENSE",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 18200,
+   "sha256": "edfab8ece9d0ccd39106c4fe44105ce599b27ca7dd22601b736a8e9219cb4d26",
+   "remote_file": "LICENSE",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/pdd_config.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 174,
+   "sha256": "cbc0cf1fbb7a7f9525987db453c1bf8218b95ebc686c9c5b74cbb5bbc4852e0b",
+   "remote_file": "pdd_config.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/transformer/config.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 630,
+   "sha256": "67ceb1d7752942ee984405c26c1187ff58c073b698839ea0ca289e34b8dc61a9",
+   "remote_file": "transformer/config.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/processor/chat_template.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 5499,
+   "sha256": "5c72a170d2a4a1a3bc5adad2e689ae28138a9700e5b8c96c0266331e86c0acce",
+   "remote_file": "processor/chat_template.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/processor/merges.txt",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 1671839,
+   "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+   "remote_file": "processor/merges.txt",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/processor/preprocessor_config.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 390,
+   "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+   "remote_file": "processor/preprocessor_config.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/processor/tokenizer.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 7032403,
+   "sha256": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
+   "remote_file": "processor/tokenizer.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/processor/tokenizer_config.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 11003,
+   "sha256": "a07e942ac874baa13758de8d1fbdb186683cc03416b5589e1b6671c6b3057c68",
+   "remote_file": "processor/tokenizer_config.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/processor/video_preprocessor_config.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 385,
+   "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+   "remote_file": "processor/video_preprocessor_config.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "h3-image/processor/vocab.json",
+   "repo": "MiniMaxAI/MiniMax-H3-Image",
+   "revision": "492fd8c4eca666f1085f57e30738c1e0d86b3439",
+   "bytes": 2776833,
+   "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+   "remote_file": "processor/vocab.json",
+   "modelscope": {
+    "repo": "MiniMax/MiniMax-H3-Image",
+    "revision": "83bdca8ee262e3c06c7c4c1a5962b2fbe10f2665"
+   }
+  },
+  {
+   "file": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "repo": "Comfy-Org/MiniMax-H3-Image",
+   "revision": "892de7cb61df49753bf15145a711154803a355cb",
+   "bytes": 15687142551,
+   "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6",
+   "modelscope": {
+    "repo": "Comfy-Org/MiniMax-H3-Image",
+    "revision": "3ac0aa07812820d67ccd1f7c00c33553ffebeec1"
+   }
+  },
+  {
+   "file": "h3-image/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+   "repo": "Comfy-Org/MiniMax-H3-Image",
+   "revision": "892de7cb61df49753bf15145a711154803a355cb",
+   "bytes": 20979314802,
+   "sha256": "83eb140f1ff95c068f8a6886e6d3f3d0d4ab2e07bb2fe6d2ef992a51146ee622",
+   "remote_file": "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+   "modelscope": {
+    "repo": "Comfy-Org/MiniMax-H3-Image",
+    "revision": "3ac0aa07812820d67ccd1f7c00c33553ffebeec1"
+   }
+  }
+ ],
+ "parts": {
+  "text": {
+   "own": "freevideo_engine.image_gen.h3_pipeline:_encode",
+   "weights": [
+    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+   ]
+  },
+  "model": {
+   "own": "freevideo_engine.image_gen.h3_weights:load_h3_dit",
+   "weights": [
+    "h3-image/diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors"
+   ]
+  },
+  "decode": {
+   "own": "freevideo_engine.image_gen.h3_vae:H3ImageDecoder",
+   "weights": [
+    "h3-image/vae/minimax_h3_image_vae_fp16.safetensors"
+   ]
+  }
+ },
+ "names": [],
+ "sampling": {
+  "method": "flow-euler",
+  "steps": {
+   "usual": 6,
+   "least": 6,
+   "most": 6
+  },
+  "shift": null,
+  "guidance": null,
+  "negative": "none",
+  "sigmas": [
+   1.0,
+   0.9675236940383911,
+   0.8875485062599182,
+   0.75,
+   0.5327739119529724,
+   0.23200887441635132,
+   0.0
+  ]
+ },
+ "does": {
+  "side": {
+   "multiple": 32,
+   "min": 256,
+   "max": 65472
+  },
+  "size": {
+   "usual": 4.194304,
+   "least": 4.194304,
+   "most": 23.789568,
+   "tiers": {
+    "standard": 4.194304,
+    "high": 16.777216
+   }
+  },
+  "takes": {
+   "references": 16
+  },
+  "ways": []
+ },
+ "words": "h3",
+ "needs": {
+  "vendor": [
+   "nvidia",
+   "amd"
+  ]
+ },
+ "room": [],
+ "feed": null,
+ "page": {
+  "place": 1,
+  "short": "H3 Image",
+  "use": {
+   "en": "Large, detailed images, up to 16 references",
+   "zh": "大尺寸、细节多，最多 16 张参考图"
+  },
+  "shares": true,
+  "first_for": [
+   "many",
+   "sketch"
+  ]
+ }
+}

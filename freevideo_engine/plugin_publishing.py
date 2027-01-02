@@ -270,6 +270,12 @@ def read_record(folder):
         return {}
 
 
+def address(record):
+    """Where the plugin is on GitHub, its folder there where the repository holds more; None before there is one."""
+    at = '/tree/%s/%s' % (urllib.parse.quote(record.get('branch') or 'main'), record['folder']) if record.get('folder') else ''
+    return 'https://github.com/%s%s' % (record['repository'], at) if record.get('repository') else None
+
+
 def write_record(folder, value):
     path = plugin_git.git_dir(folder) / RECORD
     temporary = path.with_name(path.name + '.tmp')
@@ -498,7 +504,7 @@ class Publisher:
         except plugin_git.GitMissing:      # only looked at: git is brought when something is to be published (folder)
             versions = 0
         out.update(id=plugin_id, version=fields['version'], published=published, withdrawn=bool(record.get('withdrawn')),
-                   versions=versions, share_link=plugin_share.link(plugin_id) if published else None)
+                   versions=versions, share_link=plugin_share.shared(plugin_id, address(record)) if published else None)
         if published and versions:
             out['changed'] = plugin_git.git(folder, 'rev-parse', plugin_git.PRIVATE + '^{tree}').strip() != record.get('private_tree')
             request = record.get('request') or {}
@@ -767,7 +773,7 @@ class Publisher:
         if record.get('sent_tree') != work['tree'] or record.get('repository') != where or not record.get('commit'):
             found = hub.repository(login, name)
             if found is None:
-                found = hub.create_repository(name, fields['sentence'], '' if only else plugin_share.link(plugin_id))      # the link leads to the list
+                found = hub.create_repository(name, fields['sentence'], plugin_share.link(plugin_id) if plugin_share.PAGES_UP and not only else '')      # the link leads to the list
                 # The repository is this plugin's from the moment it is made: a retry after the network went away uses it,
                 # it never makes a second one. `begun` is the page GitHub put into it.
                 record = dict(record, repository=where, begun=hub.head(login, name, found.get('default_branch') or 'main'))
@@ -801,7 +807,7 @@ class Publisher:
             asked = hub.ask(*self.request_text(plugin_id, record))
             record['request'] = dict(number=asked.get('number'), url=asked.get('html_url'))
         record = self.submitted(folder, record, fields['version'], account, work['tree'])
-        return dict(published=fields['version'], share_link=plugin_share.link(plugin_id), review='open', repository=where,
+        return dict(published=fields['version'], share_link=plugin_share.shared(plugin_id, address(record)), review='open', repository=where,
                     review_url=(record.get('request') or {}).get('url'))
 
     def _ask_only(self, plugin_id, hub, work, entry, record):
@@ -819,7 +825,7 @@ class Publisher:
             record['request'] = dict(number=asked.get('number'), url=asked.get('html_url'))
         record['pictures'] = pictures_sent(work)
         self.submitted(work['folder'], record, work['fields']['version'], work['account'], work['tree'])
-        return dict(published=work['fields']['version'], share_link=plugin_share.link(plugin_id), review='open', repository=record['repository'],
+        return dict(published=work['fields']['version'], share_link=plugin_share.shared(plugin_id, address(record)), review='open', repository=record['repository'],
                     review_url=(record.get('request') or {}).get('url'))
 
     @staticmethod

@@ -51,7 +51,14 @@ def wrote():
 @contextlib.contextmanager
 def asked_by(request):
     """What is written meanwhile is written by the device `request` comes from, if it comes from another one."""
-    before = DEVICE.set(proxy_identity.other_device(request))
+    with written_by(proxy_identity.other_device(request)):
+        yield
+
+
+@contextlib.contextmanager
+def written_by(device):
+    """The same for something asked for earlier: `device`, whether another one asked."""
+    before = DEVICE.set(device)
     try:
         yield
     finally:

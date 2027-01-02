@@ -6,6 +6,25 @@ from . import tiers
 
 SLOT = 'sampler'
 NONE = 'none'
+OWN = 'step_cache/'
+
+
+def cache_of(identity):
+    """What a level calls the step cache it has: ours by its name, the one of a plugin by its whole id."""
+    return identity[len(OWN):] if identity.startswith(OWN) else identity
+
+
+def piece_of(cache):
+    return cache if '/' in cache else OWN + cache
+
+
+def _brought(data, model):
+    """The caches that plugins bring to a model, {id: the piece}."""
+    return {identity: piece for identity, piece in data['pieces'].items() if 'brought' in piece and piece['slots'] == ['step_cache'] and model in piece['fits'].get('model', ())}
+
+
+def _least(piece):
+    return max([rule.get('steps_below', 0) for rule in piece.get('idle', ())], default=0)
 
 
 def _caches():
@@ -19,9 +38,9 @@ def _caches():
 
 def _kept(data, model, steps, offered):
     """The caches that are not offered here and run all the same: a set of one's own from before may name one."""
-    return [identity.split('/')[1] for identity, piece in data['pieces'].items()
-            if identity.startswith('step_cache/') and model in piece['fits'].get('model', ()) and identity.split('/')[1] not in offered
-            and all(steps >= rule.get('steps_below', 0) for rule in piece.get('idle', ()))]
+    return [cache_of(identity) for identity, piece in data['pieces'].items()
+            if (identity.startswith(OWN) or 'brought' in piece and piece['slots'] == ['step_cache']) and model in piece['fits'].get('model', ())
+            and cache_of(identity) not in offered and steps >= _least(piece)]
 
 
 def _seconds(piece, steps):
@@ -44,7 +63,9 @@ def caches(first, second):
 def _first(data, identity, piece, model):
     params, out = piece.get('params', {}), []
     looked = {name: least for name, least in _caches().items()
-              if model in data['pieces'].get('step_cache/' + name, {}).get('fits', {}).get('model', ())}
+              if model in data['pieces'].get(OWN + name, {}).get('fits', {}).get('model', ())}
+    # Its maker says from how many steps one of a plugin does something. One whose plugin went, or that failed twice, is only kept.
+    looked.update({identity: _least(piece) for identity, piece in _brought(data, model).items() if not {'gone', 'failed'} & set(piece['brought'])})
     for steps in range(params['steps']['min'], params['steps']['max'] + 1):
         second = _seconds(piece, steps)
         offered = [NONE] + [name for name, least in looked.items() if steps >= least]        # without a second pass (caches)

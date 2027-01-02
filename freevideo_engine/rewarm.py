@@ -177,8 +177,9 @@ class Probe:
         if self.model == 'video':
             if OWNER.process is None or OWNER.process.poll() is not None:
                 return False
-            # With settings to preload, the video model itself, not only the worker with its encoder.
-            return self.preload() is None or 'engine' in self.held_roles()
+            # With settings to preload, the video model itself, not only the worker with its encoder; and never a worker that
+            # holds nothing, as after a start where the card had no room.
+            return ('encoder' if self.preload() is None else 'engine') in self.held_roles()
         _, images = self.services()
         return images.worker_alive() and images.loaded_model is not None
 

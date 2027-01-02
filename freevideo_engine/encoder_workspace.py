@@ -23,8 +23,12 @@ import sys
 import threading
 import time
 
+from . import room
+from .room.judge import OVER_SECONDS
+
 GiB, MiB = 2**30, 2**20
 LOW_MEMORY_CHUNK = 2048
+SMALLEST_CHUNK = 512     # where nothing of the encoder is on the card any more and it still has no room
 # From here the block-wise forward runs even when the whole sequence fits: the same
 # math without the dense causal mask, 15.7k tokens in 7.2 s instead of 9.9 s in BF16.
 WHOLE_BLOCK_TOKENS = 4096
@@ -164,7 +168,7 @@ def dedicated_room(torch, reader=None, budget=None, detail=None):
     `budget` is what this process may hold in total under FreeVideo's plan.
     `detail`, when given, receives each reading and which bound decided.
     """
-    free = torch.cuda.mem_get_info()[0]
+    free = room.free(torch=torch)
     bound = 'cuda_free'
     if detail is not None:
         detail['cuda_free_bytes'] = int(free)
@@ -179,25 +183,29 @@ def dedicated_room(torch, reader=None, budget=None, detail=None):
         except (OSError, KeyError):
             pass
     allocated, reserved = torch.cuda.memory_allocated(), torch.cuda.memory_reserved()
-    room = free + reserved - allocated
+    usable = free + reserved - allocated
     if budget is not None:
-        if budget - allocated < room:
-            room, bound = budget - allocated, 'process_budget'
+        if budget - allocated < usable:
+            usable, bound = budget - allocated, 'process_budget'
         if detail is not None:
             detail['process_budget_bytes'] = int(budget)
     if detail is not None:
         detail.update(allocated_bytes=int(allocated), reserved_bytes=int(reserved), bound=bound)
-    return int(max(0, room))
+    return int(max(0, usable))
+
+
+class Said:
+    """What Windows says now, by the one reader the room keeps open."""
+
+    def sample(self):
+        said = room.read()
+        if said is None:
+            raise OSError('Windows does not say what this process may use of the card')
+        return said
 
 
 def adapter_reader():
-    if sys.platform != 'win32':
-        return None
-    try:
-        from .windows_gpu_memory import AdapterMemory
-        return AdapterMemory()
-    except Exception:
-        return None
+    return Said() if room.read() is not None else None
 
 
 def make_room(patcher, torch, need, reader=None, budget=None):
@@ -236,12 +244,13 @@ class SpillGuard:
     WDDM does not fail an allocation past the dedicated budget, so nothing
     raises. A sampler compares the allocator's growth with the dedicated room
     free at the start; once it is exceeded, the next module call raises
-    SharedMemorySpill and the recovery retries with more room. A try that leaves nothing more to
-    give is only measured (``arm(stops=False)``): running from shared memory is slow, but it is how the text is read at all.
+    SharedMemorySpill and the recovery retries with more room. Other programs that take the card while
+    it runs have the same effect, which the budget says. A try that leaves nothing more to give is only
+    measured (``arm(stops=False)``) and watched for standing still (room.pace, by encoder_session).
     """
 
-    def __init__(self, torch, reader=None, interval=.25):
-        self.torch, self.reader, self.interval = torch, reader, interval
+    def __init__(self, torch, reader=None, interval=.25, lasting=OVER_SECONDS):
+        self.torch, self.reader, self.interval, self.lasting = torch, reader, interval, lasting
         self.hook = self.thread = None
         self.spill = None
         self.base_allocated = 0
@@ -269,7 +278,16 @@ class SpillGuard:
             self.hook = torch.nn.modules.module.register_module_forward_pre_hook(self._check)
 
     def _watch(self):
+        over = 0
         while not self.stop.wait(self.interval):
+            try:
+                local = self.reader.sample()['local']
+                over = over + 1 if local['usage_bytes'] - local['budget_bytes'] > SPILL_MARGIN else 0
+            except (OSError, KeyError):
+                over = 0
+            if over * self.interval >= self.lasting:    # a budget that dips for a moment comes back by itself, and another try reads the model again
+                self.spill = (self.used(), local['usage_bytes'] - local['budget_bytes'])
+                return
             grown = self.torch.cuda.memory_reserved() - self.base_reserved
             if grown - self.room > SPILL_MARGIN:
                 self.spill = (self.used(), grown - self.room)

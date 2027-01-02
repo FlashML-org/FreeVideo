@@ -21,7 +21,10 @@ from .interrupted_runs import _owner_alive
 RECORD = 'comfy-request.json'
 FOLDER = re.compile(r'[0-9a-f]{32}')
 # What a stopped run may have kept in its artifacts, and the request that names it.
-KEPT = ('first-pass-step.pt', 'refine-input.pt', 'refine-progress.pt', 'latents.pt', 'video.json')
+KEPT = ('first-pass-step.pt', 'refine-input.pt', 'refine-progress.pt', 'latents.pt', 'video.json', 'kept.engine.json', 'kept.video.json')
+# The receipt of the attempt and its request that a file belongs to: the run's own, or put back beside it (put_back).
+RECEIPTS = (('video.engine.json', 'video.json'), ('kept.engine.json', 'kept.video.json'))
+REFUSED = 'video.refused.json'       # the report of an attempt whose plan was refused (set_aside)
 LOGS = ('generate.log', 'video.encoding.log', 'video.engine.log', 'video.lora.log')
 
 
@@ -111,7 +114,7 @@ def anything_kept(run):
     """Whether the same request sent again could go on from something `run` has made so far (find() looks closer)."""
     artifacts = Path(run) / 'video.artifacts'
     try:
-        return any((artifacts / name).is_file() and (artifacts / name).stat().st_size for name in KEPT[:-1])
+        return any((artifacts / name).is_file() and (artifacts / name).stat().st_size for name in KEPT[:4])
     except OSError:
         return False
 
@@ -130,15 +133,119 @@ def _resumable(run):
     kept = lambda *names: all((artifacts / name).is_file() and (artifacts / name).stat().st_size for name in names)
     if kept('first-pass-step.pt'):
         return True
-    if not kept('video.json') or not (kept('conditioning.pt') or _conditioned(artifacts / 'video.json')):
+    sampled = (artifacts / 'latents.pt').exists()
+    if not kept('latents.pt' if sampled else 'refine-input.pt'):
         return False
+    for (engine, request), folder in zip(RECEIPTS, (run, artifacts)):
+        receipt = _read(folder / engine)
+        if (kept(request) and (kept('conditioning.pt') or _conditioned(artifacts / request))
+                and (completed_sampling(receipt) if sampled else refine_checkpoint_complete(receipt))):
+            return True
+    return False
+
+
+def _read(path):
     try:
-        receipt = json.loads((run / 'video.engine.json').read_text(encoding='utf-8'))
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
+        return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
+        return {}
+
+
+def receipt_of(retained, complete, destination):
+    """(engine receipt, request) in the folder of a retained attempt of `destination` for which `complete` holds, or None."""
+    for engine, request in ((Path(destination).with_suffix('.engine.json').name, 'video.json'), RECEIPTS[1]):
+        if complete(_read(Path(retained) / engine)):
+            return Path(retained) / engine, Path(retained) / request
+    return None
+
+
+def put_back(artifacts, decode, refine):
+    """The last attempt failed too. What an earlier one had finished was moved into that one's folder; it comes back to where the same
+    request, sent again, looks for it, with the receipt it is checked against. Files this attempt kept itself stay."""
+    artifacts = Path(artifacts)
+    source, names = (decode, dict(latents='latents.pt')) if decode else (refine, dict(progress='refine-progress.pt', input='refine-input.pt'))
+    if not source or (artifacts / 'latents.pt').exists() or (artifacts / 'refine-input.pt').exists():
         return False
-    if (artifacts / 'latents.pt').exists():
-        return kept('latents.pt') and completed_sampling(receipt)
-    return kept('refine-input.pt') and refine_checkpoint_complete(receipt)
+    for key, name in (('metrics', 'kept.engine.json'), ('request', 'kept.video.json'), *names.items()):     # the one that is looked for comes last
+        target = artifacts / name
+        if not source.get(key) or key == 'progress' and target.exists():
+            continue
+        if key in ('metrics', 'request'):
+            target.unlink(missing_ok=True)
+        try:
+            os.link(source[key], target)
+        except OSError:
+            temporary = target.with_name(name + '.copy.tmp')
+            shutil.copyfile(source[key], temporary)
+            os.replace(temporary, target)
+    return True
+
+
+def memory_stop(run, before=None, done=0, total=None, *, estimated=False):
+    """Where a video stopped for want of the card's memory, as the page says it; None for every other end. before: what the last run of the
+    same request said. done, total: the steps the page was told of. `again`: it stopped at the same place with not a step more.
+    estimated: also where the page is told what would fit instead, and where the plan found too little of the card free to begin."""
+    report = _read(Path(run) / 'video.request.json')
+    if report.get('resource_error') and not estimated:
+        return None     # refused or ran out by its estimate: that says what would fit
+    rows = _rows(report)
+    if not rows and _planned_out(report):       # refused as it was to go on: it stands where the attempt before it stopped
+        rows = _rows(_read(Path(run) / REFUSED))
+    last = rows[-1] if rows else report.get('encoding_failure') or {}
+    if (last.get('failure') or {}).get('kind') != 'gpu_oom' and (last.get('failure') or not _planned_out(report)):
+        return None
+    said = next((value for row in reversed(rows) if type(value := (row.get('metrics') or {}).get('steps_kept')) is int), 0)
+    kept = said if said > 0 and anything_kept(run) else 0
+    sampled = (last.get('metrics') or {}).get('sampling_checkpoint_complete') is True
+    at = 'prompt' if not rows else 'decode' if sampled or last.get('phase') == 'decode' else 'sample'
+    found = dict(at=at, kept=kept)
+    if at == 'sample' and type(total) is int and total > 0:
+        found.update(step=min(total, max(done or 0, kept) + 1), total=total)
+    before = before if isinstance(before, dict) else {}
+    return dict(found, again=before.get('at') == at and kept <= (before.get('kept') or 0))
+
+
+def _rows(report):
+    rows = report.get('resource_attempts')
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _planned_out(report):
+    """The bytes of the card a plan asked for that was refused before anything was tried, as too little of it was free, although the card as
+    a whole has them: others hold it. None for every other refusal: the card is too small, or the computer's own memory is short."""
+    found = report.get('resource_error')
+    if not isinstance(found, dict) or found.get('insufficient') != ['gpu']:
+        return None
+    least, kept_free, whole = (found.get('gpu_%s_bytes' % name) for name in ('minimum', 'reserve', 'capacity'))
+    if not all(type(value) is int for value in (least, kept_free, whole)):
+        return None
+    need = least + kept_free + (found.get('unified_host_share_bytes') or 0)
+    return need if need <= whole else None
+
+
+def needed(run):
+    """All the bytes of the card this stopped run had at its least, where it was held up for want of room; None where it asked for more than
+    there was and how much it takes in all is not known."""
+    report = _read(Path(run) / 'video.request.json')
+    rows = report.get('resource_attempts') or ()
+    last = rows[-1] if isinstance(rows, list) and rows and isinstance(rows[-1], dict) else {}
+    if not last.get('failure'):
+        return _planned_out(report)
+    held = last['failure'].get('held_up')
+    used = held.get('used_bytes') if isinstance(held, dict) and held.get('over_bytes') else None
+    return used if type(used) is int and used > 0 else None
+
+
+def last_stop(output_directory, key, run=None):
+    """What the last other run of this request said of stopping for memory."""
+    other = next((each for each in runs(output_directory, key) if each != Path(run)), None) if key else None
+    return said(other) if other is not None else None
+
+
+def said(run):
+    value = _read(Path(run) / RECORD).get('memory_stop')
+    return value if isinstance(value, dict) else None
 
 
 def runs(output_directory, key, now=None):
@@ -202,6 +309,14 @@ def take(stopped, run):
 
 def set_aside(run):
     """Keep the stopped attempt's logs under other names, so progress is not read from them again."""
+    # A plan that was refused is asked anew, and what it says then is what counts.
+    report, refused = Path(run) / 'video.request.json', Path(run) / REFUSED
+    said = _read(report)
+    if _planned_out(said) is not None:
+        if not _rows(said) and _rows(_read(refused)):
+            report.unlink()         # refused once more before anything was tried: where it stands is in the one before
+        else:
+            os.replace(report, refused)
     for name in LOGS:
         path = Path(run) / name
         if path.is_file():

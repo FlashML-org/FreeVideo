@@ -23,6 +23,7 @@ FREEVIDEO_PLUGIN_INDEX (plugin_registry.layer_addresses) may name another index 
 registry; its signatures are checked all the same);
 FREEVIDEO_PLUGIN_ARCHIVES a folder or https address holding <owner>__<name>-<version>.zip, tried before the registry's own.
 """
+import email.utils
 import errno
 import hashlib
 import http.client
@@ -100,6 +101,37 @@ def _host(where):
     return urllib.parse.urlsplit(where).hostname if isinstance(where, str) else None
 
 
+_pauses = {}   # host -> until when (monotonic) it asked not to be asked
+
+
+def paused_by(where):
+    """Whether its host asked for a pause that is not over: what FreeVideo asks by itself waits for that, what a person asks for does not."""
+    return _pauses.get(_host(where), 0) > time.monotonic()
+
+
+def list_paused():
+    """Whether every address of the list asked for a pause: while one did not, that one is asked."""
+    return bool(_bases()) and not _bases(by_itself=True)
+
+
+def note_pause(where, error):
+    """A host that answers that it was asked too often says for how long: seconds, or a date."""
+    if getattr(error, 'code', None) not in (429, 503):
+        return
+    said = (error.headers.get('Retry-After') or '').strip() if error.headers else ''
+    try:
+        seconds = float(said) if said else 600
+    except ValueError:
+        try:
+            seconds = email.utils.parsedate_to_datetime(said).timestamp() - time.time()
+        except (ValueError, TypeError):
+            seconds = 600
+    if error.code == 429 or said:
+        _pauses[_host(where)] = time.monotonic() + min(max(seconds, 1), 86400)
+
+
+_tagged = {}   # the snapshot's address -> (its ETag, its bytes): asked for often and seldom new, so that nothing is sent when it is not
+
 NEWER_SECONDS = 600
 _absent = {}        # {path of a root nobody had: when it is asked for again}
 
@@ -143,10 +175,14 @@ def _read(where, most, seconds=None):
             raise Refused('fetch_failed', isinstance(error, FileNotFoundError)) from None
     if not isinstance(where, str) or not where.startswith('https://'):
         raise Refused('fetch_failed')
-    request = urllib.request.Request(where, headers={'User-Agent': 'FreeVideo'})
+    known = _tagged.get(where)
+    request = urllib.request.Request(where, headers={'User-Agent': 'FreeVideo', **({'If-None-Match': known[0]} if known else {})})
+    tag = []
 
     def work(until):
         with urllib.request.urlopen(request, timeout=SILENT_SECONDS) as answer:   # noqa: S310 - https only, checked above
+            if where.endswith('/snapshot.json'):
+                tag.append((getattr(answer, 'headers', None) or {}).get('ETag'))
             parts, size = [], 0
             while size <= most:
                 part = answer.read1(min(1 << 20, most + 1 - size))
@@ -160,6 +196,10 @@ def _read(where, most, seconds=None):
     try:
         data = _within(FETCH_SECONDS if seconds is None else seconds, work)
     except urllib.error.HTTPError as error:   # it answered
+        if error.code == 304 and known:
+            _silent.pop(_host(where), None)
+            return known[1]
+        note_pause(where, error)
         raise Refused('fetch_failed', error.code in (404, 410)) from None
     except (OSError, http.client.HTTPException):
         _silent[_host(where)] = time.monotonic() + ASK_LAST_SECONDS
@@ -167,6 +207,8 @@ def _read(where, most, seconds=None):
     _silent.pop(_host(where), None)
     if len(data) > most:
         raise Refused('bad_archive')
+    if tag and tag[0]:
+        _tagged[where] = (tag[0], data)
     return data
 
 
@@ -207,6 +249,38 @@ def _keep_state(state):
     _checked.pop(str(plugin_host.root() / STATE), None)
 
 
+LISTED = '.index_files'      # the list's files as last read, each under its own sha256
+LISTED_AT_MOST = 300         # one summary, a file for every two symbols an id's hash can begin with, and some of the list before
+
+
+def _listed_here(snapshot, path):
+    """The bytes of a file of the checked list, where they are here already: its name is what they must add up to. None otherwise."""
+    try:
+        place = plugin_host.root() / LISTED / snapshot['files'][path]['sha256']
+        data = place.read_bytes()
+        plugin_registry.verify_file(snapshot, path, data)
+        os.utime(place)
+        return data
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _keep_listed(snapshot, path, data):
+    """They are kept for the next read; those not used for longest go."""
+    folder = plugin_host.root() / LISTED
+    name = snapshot['files'][path]['sha256']
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        temporary = folder / ('%s.%d-%d.tmp' % (name, os.getpid(), threading.get_ident()))
+        temporary.write_bytes(data)
+        os.replace(temporary, folder / name)
+        here = [(one.stat().st_mtime, one) for one in folder.iterdir()]
+        for _, one in sorted(here, key=lambda row: row[0], reverse=True)[LISTED_AT_MOST:]:
+            one.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _fetcher(bases=None):
     """fetch(path) over the registry's mirrors in turn (plugin_registry.layer_addresses): the first whose bytes are
     readable — and, once the snapshot is checked, exactly the ones it names — is used; a mirror that fails or serves
@@ -228,15 +302,19 @@ def _fetcher(bases=None):
     def fetch(path, check=None):
         if not plugin_registry.LAYER_PATH.fullmatch(path):
             raise ValueError('not a plugin list path: %r' % (path,))
+        snapshot = checked.get('snapshot')
+        named = snapshot is not None and path in snapshot['files']
+        if named and (data := _listed_here(snapshot, path)) is not None:
+            return data         # unchanged since it was last read: nothing is asked
         for base in answering_first(bases):
             if check is not None and _silent.get(_host(base), 0) > time.monotonic():
                 continue
             where = base / path if isinstance(base, Path) else base.rstrip('/') + '/' + path
             try:
                 data = _read(where, plugin_registry.MOST_FILE)
-                snapshot = checked.get('snapshot')
-                if snapshot is not None and path in snapshot['files']:
+                if named:
                     plugin_registry.verify_file(snapshot, path, data)
+                    _keep_listed(snapshot, path, data)
                 if check is not None:
                     check(data)
                 return data
@@ -246,15 +324,18 @@ def _fetcher(bases=None):
     return fetch, checked
 
 
-def _bases():
-    return [where for where in (_where(a) for a in plugin_registry.layer_addresses()) if where is not None]
+def _bases(by_itself=False):
+    """The list's addresses. One whose host asked for a pause is the last a person's own request turns to, and is not asked by what
+    FreeVideo does by itself (`by_itself`)."""
+    found = [where for where in (_where(a) for a in plugin_registry.layer_addresses()) if where is not None]
+    return [where for where in found if not paused_by(where)] + ([] if by_itself else [where for where in found if paused_by(where)])
 
 
-def refreshed():
+def refreshed(by_itself=False):
     """(fetch, snapshot, state): the signed index read over the mirrors, each mirror first in turn. The root and the
     snapshot are checked only as a whole, after they are read, so a mirror serving a changed, cut-short or older one
     is passed over here for the next; ValueError when none gives an index that checks."""
-    bases, last = _bases(), ValueError('no mirror')
+    bases, last = _bases(by_itself), ValueError('no mirror')
     for start in range(len(bases)):
         fetch, checked = _fetcher(bases[start:] + bases[:start])
         try:
@@ -291,13 +372,13 @@ def registry_status(plugin_id):
     return None
 
 
-def index(ids):
+def index(ids, by_itself=False):
     """{id: entry} of `ids` that the registry lists (removed plugins left out), from its signed layered index: a root
     FreeVideo trusts, a snapshot its online key signed (never older than the one accepted last, which is kept), and the
     shards it names byte for byte. Refused no_index when it cannot be checked: an index that does not check is never
     used."""
     try:
-        fetch, snapshot, state = refreshed()
+        fetch, snapshot, state = refreshed(by_itself)
         entries = plugin_registry.entries_for(set(ids), fetch, snapshot)
     except (ValueError, OSError, KeyError, TypeError):
         raise Refused('no_index') from None

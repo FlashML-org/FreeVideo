@@ -401,6 +401,9 @@ def download(url, folder, progress, check, *, opener=None, resolver=None, on_nam
         done = 0
         progress(dict(done=0, total=total))
         read = getattr(response, 'read1', None) or response.read      # what has arrived, not a whole chunk
+        from .download_limits import Pace, Share
+        share = Share(None, name)
+        pace = Pace(share)
         try:
             with _local(staging) as output:
                 while True:
@@ -414,11 +417,14 @@ def download(url, folder, progress, check, *, opener=None, resolver=None, on_nam
                     output.write(chunk)
                     done += len(chunk)
                     progress(dict(done=done, total=total))
+                    pace.take(len(chunk), check)
         except InterruptedError:
             raise
         except (OSError, http.client.HTTPException) as error:
             check()            # the stop key ended the connection: that is a stop, not a break
             raise _failure(error) from error
+        finally:
+            share.leave()
         check()                # an end made by the stop key looks like the end of the data
         if total and done != total or not done:
             raise AddError('incomplete')

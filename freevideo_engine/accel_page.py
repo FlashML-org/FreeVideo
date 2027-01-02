@@ -6,12 +6,14 @@ all it needs is downloaded; until then it stays on the page of that level. Which
 
 Every method is called from one thread and may take a moment; `view()` is what the page draws.
 """
+import copy
+import hashlib
 import json
 import logging
 import math
 import time
 
-from . import accel_code, accel_link, accel_sets, component_licenses, level_choices, levels, video_models
+from . import accel_code, accel_link, accel_sets, component_licenses, level_choices, levels, plugin_pieces, video_models
 from .accel_bench import SETS, Bench
 from . import chosen_video_model as video_model
 from .chosen_model import OWN
@@ -19,7 +21,7 @@ from .model_providers import Beside, SharedFiles
 from .schemes import read, resolve
 
 SPARSE = 'attention_view'    # the place of the sparse attention a model of beside_models.json brings
-NEVER = ('kernel', 'machine', 'card_50', 'not_installed', 'not_offered')      # why a piece is not in the list at all (AccelPage.qml, never)
+NEVER = ('kernel', 'machine', 'card_50', 'not_installed', 'not_offered', 'plugin_off', 'plugin_stopped', 'plugin_removed')      # why a piece is not in the list at all (AccelPage.qml, never)
 LONG = 15           # seconds: from here on a length that does not fit at once is planned in parts
 
 
@@ -207,11 +209,13 @@ def as_request(data, stack, machine):
     """What a video's request says for a stack (generation.FIELDS): what the engine works out from it on this computer, so that a
     piece it cannot use is not asked for. The weights are the installation's."""
     got = resolve.resolve(data, stack, machine)
-    if got['state'] == 'cannot_run' or any(row['id'].startswith(read.USER) and row['id'] not in data['pieces'] for row in stack):
+    if got['state'] == 'cannot_run' or any(row['id'].startswith((read.USER, read.PLUGIN)) and row['id'] not in data['pieces'] for row in stack):
         return None         # one that was added and is lost is not replaced by another one without a word
     used, sampler = got['used'], got['sampler']
     def name(slot):
-        return used[slot + '/1']['id'].split('/')[-1] if slot + '/1' in used else None
+        row = used.get(slot + '/1') or used.get(slot)           # a place that is one for both passes has no number
+        identity = row and row['id']
+        return identity and (data['pieces'][identity].get('brought') or {}).get('name', identity.split('/')[-1])
     # A model without attention in windows has the one place.
     places = [slot['id'] for slot in resolve.spec_of(data, stack)['slots'] if slot['id'] in ('attention_global', 'attention_window')]
     both = [name(slot) for slot in places]
@@ -230,6 +234,7 @@ def as_request(data, stack, machine):
     return dict(two_pass=bool(sampler.get('two_pass')), base_steps=sampler['steps'], refine_steps=sampler.get('refine_steps', 3),
                 upscale_factor='%g' % sampler.get('upscale', 2), step_cache=name('step_cache') or 'none',
                 fast_mode='fast2' if quick else 'none', attention=asked if family == read.OWN else '',
+                **({'step_rule': name('step_rule')} if 'step_rule' in used else {}),
                 **(dict(model=model, model_lora=next((_lora(piece) for piece in pieces if accel_link.SLOT in piece['slots']), ''),
                         model_sparse=any(SPARSE in piece['slots'] for piece in pieces)) if model else {}),
                 # Another video model: which of its pieces are on is all its own program has to know, and whether the level is made with the
@@ -272,14 +277,16 @@ class Page:
         self.room, self.links, self.link, self.looks = room, links, None, 0
         self.keep_running, self.cancelled = keep, {}        # keep: starts the downloader again where it ended (model_routes.keep_running)
         self.wishes = None              # [(row of the shown code, whether it is ticked)], the last one said last
+        self.wished = None              # the stack those rows were counted on
         self.clock = clock
-        self.data = dict(data or (read.load() if self.family == read.OWN else read.load(family=self.family)))
+        self.data = dict(data or self._data_of(self.family))
         self.data['pieces'] = dict(self.data['pieces'])
         self.offered = read.loras()     # whose they are and under which licence, also where a package takes the place of the maker's file
         self.sets, self.queue, self.wake, self.version = accel_sets.Sets(folder, self.family), queue, wake, version
         self.words = words or (lambda english, _chinese, **more: english.format(**more))
         self.bench = self.machine = self.seconds = self.shown = self.removed = self.removed_from = None
         self.level, self.benches = 'light', {}                  # the level on the page; {level: its bench}
+        self._look_plugins()            # the data may have been read by a process that belongs to no installation
         self.problem = self.failure = None
         self.kept = self._read()
         if self.links is not None:
@@ -311,12 +318,43 @@ class Page:
         if said:
             self._estimate(said)
 
+    def _data_of(self, family):
+        """The pieces there are for a model. The launcher's process belongs to no installation: what its plugins bring is read in `folder`."""
+        from . import plugin_host, plugin_pieces
+        with plugin_host.of(self.folder):
+            if family == read.OWN and self.own['data']:
+                return plugin_pieces.joined(plugin_pieces.apart(self.own['data']))
+            return read.load() if family == read.OWN else video_model.data_of(family)
+
+    def _look_plugins(self):
+        """Take in what plugins bring now; whether that is anything else than at the last look: one was turned on, off or removed."""
+        from . import plugin_host, plugin_pieces
+        with plugin_host.of(self.folder):
+            now = plugin_pieces.joined(plugin_pieces.apart(self.data))
+        if all(now[part] == self.data[part] for part in ('pieces', 'specs')):
+            return False
+        for part in ('pieces', 'specs'):            # in place: what stands on this data has it too
+            self.data[part].update(now[part])
+            for identity in set(self.data[part]) - set(now[part]):
+                del self.data[part][identity]
+        self._other = None, None
+        self._forget()
+        came = [row for row in (self.shown or {}).get('brought') or () if resolve.usable(self.data, row['id'], self.machine) is None]
+        if came:                    # of the code that is shown: its plugin was put in or turned on beside it
+            self.shown['brought'] = [row for row in self.shown['brought'] if row not in came]
+            self.shown['left'] = [row for row in self.shown['left'] if (row.get('plugin') or {}).get('id') not in {one['plugin'] for one in came}]
+            for row in came:
+                self._came(row, row['id'])
+            self.wishes = None
+            self._fill()
+        return True
+
     left = {}               # {family: the level its page was on}, for coming back to it
 
     def _level_in(self, family):
         """The level another model is looked at on: the one its page was left on, else the same as here, or where it has no such one what
         levels.level_of says."""
-        data = self.own['data'] if family == read.OWN and self.own['data'] else read.load() if family == read.OWN else video_model.data_of(family)
+        data = self._data_of(family)
         return self.left.get(family) or levels.level_of(data, family, self.level if self.level in levels.BUILT_IN else 'light')
 
     def _usual(self):
@@ -350,7 +388,7 @@ class Page:
         sets = accel_sets.Sets(self.folder, family)
         key = family, sets.stamp(), self._level_in(family), json.dumps(self.machine, sort_keys=True)
         if key != self._other[0]:
-            data = self.own['data'] if family == read.OWN and self.own['data'] else read.load() if family == read.OWN else video_model.data_of(family)
+            data = self._data_of(family)
             rows = level_choices.choices(data, usable=lambda identity: resolve.usable(data, identity, self.machine))
             known, level = levels.Levels(sets, data, self.machine, rows), self._level_in(family)
             try:
@@ -854,7 +892,7 @@ class Page:
 
     def _look_others(self, turned):
         kind, asks = self._kind(turned['was'], turned['stack'])
-        if not asks:
+        if not asks or kind == plugin_pieces.RULE:          # kept for each level: what it is good for depends on its steps
             return None
         can, cannot = self._for_others(turned['level'], kind, asks, self._way(turned['stack']))
         if not can and not cannot and kind not in ('steps', levels.CACHE):
@@ -1047,7 +1085,7 @@ class Page:
                 return self._models() if self.bench is not None else []
             found = self.bench.options(slot, planned, places) if self.bench is not None and slot in self.bench.slots else []
             if slot == levels.CACHE:    # what no level is offered with is shown only where it is on
-                found = [row for row in found if row['here'] or row['id'].split('/')[-1] in self._caches()]
+                found = [row for row in found if row['here'] or level_choices.cache_of(row['id']) in self._caches()]
             if not self.known:          # which weights are installed is not known yet: those of another precision would be listed and then go
                 found = [row for row in found if row['here'] or 'installed' not in self.data['pieces'][row['id']].get('needs_machine', {})]
             meant = self._meant() if slot == levels.SAMPLER and self.bench is not None else ()
@@ -1093,6 +1131,8 @@ class Page:
 
     def wear(self, level):
         """Look at a level. Nothing is changed by that, and Create keeps the one that is chosen there."""
+        if self.taking:
+            self.close_code()       # a set of a plugin whose files are still looked at: another level was wanted meanwhile
         bench = self._open(level) if self.bench is not None else None
         if bench is None:
             return False
@@ -1117,8 +1157,8 @@ class Page:
         """Whether nothing was changed or saved since a set was deleted."""
         return self.removed is not None and self.bench is not None and self.bench.stack is self.removed_from
 
-    def _save(self, name, stack, before=None):
-        row, _ = self._keep(self.sets.keep, name, stack, before)
+    def _save(self, name, stack, before=None, brought=None):
+        row, _ = self._keep(self.sets.keep, name, stack, before, brought)
         if row:
             self.removed_from = None
         return row['uid'] if row else None
@@ -1548,7 +1588,14 @@ class Page:
         if not found['stack'] or self.bench is None:
             return False
         beside, found['beside'] = found['beside'], []
+        brought = found.pop('brought', [])
         self.shown = dict(found, asked=None, taken={}, was={}, base=found['stack'], left=[dict(slot=slot) for slot in found['left']])
+        self.shown['brought'] = [row for row in brought if resolve.usable(self.data, row['id'], self.machine) is not None]
+        for row in brought:
+            if row not in self.shown['brought']:
+                self._came(row, row['id'])
+            else:
+                self.shown['left'].append(dict(slot=row['slot'], name=row['name'], why='plugin', plugin=dict(id=row['plugin'], name=row['title'], off=resolve.usable(self.data, row['id'], self.machine) == 'plugin_off')))
         for row in beside:
             identity = next((i for i in self.data['pieces'] if i.startswith(read.USER) and i == read.USER + row['sha256'][:12] and i not in self.lost), None) or read.of_file(self.data, row['sha256'])
             if identity is not None:
@@ -1593,7 +1640,7 @@ class Page:
             self.shown['left'].append(dict(slot=asked['slot'], name=asked['name'], why=reason, steps=steps))
         self.wishes = None
         self._fill()
-        return True
+        return self._make_set() if self.taking else True
 
     def _came(self, row, identity):
         entries = accel_code.entries_of(self.data, row, identity)
@@ -1673,6 +1720,10 @@ class Page:
         can = [row for row in rows if row['can']]
         if self.wishes is None:
             self.wishes = [(row['index'], True) for row in can]
+        elif self.wished != self.bench.stack:       # the level changed meanwhile, so the rows of its own pieces are others: only the code's keep their ticks
+            kept = {row['index'] for row in can if not row['gone']}
+            self.wishes = [wish for wish in self.wishes if wish[0] in kept] + [(row['index'], True) for row in can if row['gone']]
+        self.wished = copy.deepcopy(self.bench.stack)
         made = self.bench.join(stack, self.wishes)
         worn = self.bench.worn_of(can, made)
         self.wishes = [(index, index in worn) for index, _ in self.wishes]
@@ -1725,6 +1776,54 @@ class Page:
             return None
         return self._save(self.shown['name'] if name is None else name, self.shown['stack'])
 
+    # ---- a set of a plugin ---------------------------------------------------------------------------------------
+    taking = None           # (its name, which one it is) while a piece of it is looked at where it is offered; then its code is not shown
+
+    @staticmethod
+    def _mark(row):
+        """Which set of which plugin: another code is another set."""
+        return [row['plugin'], hashlib.sha256(row['code'].encode()).hexdigest()[:16]]
+
+    def _made_of(self, row):
+        """The level that was made of a plugin's set and is still there, for the model of this page."""
+        return next((one['uid'] for one in self.kept['sets'] if one.get('brought') == self._mark(row)), None)
+
+    def wear_set(self, plugin, code, name=''):
+        """A set of a plugin as a level of one's own with its name, and that one looked at. Where it was made into one before, that is
+        looked at, as it is now. What it needs is downloaded as for any level. `name`: the one of its names that is shown."""
+        row = next((row for row in self._brought() if (row['plugin'], row['code']) == (plugin, code)), None) if self.bench is not None else None
+        if row is None:
+            self._tell('not_done')
+            return False
+        self.close_code()
+        try:
+            self._to_code(code)
+            had = self._made_of(row)
+            if had:
+                return self.wear(had) and self._code_used()
+            shown = self._show_code(accel_code.scan(self.data, code))
+        except accel_code.Bad:
+            shown = False
+        if not shown:
+            self.close_code()
+            self._tell('not_done')
+            return False
+        self.taking = name if name in row['label'].values() else row['label'].get('en', ''), self._mark(row)
+        return True if self.shown['asked'] else self._make_set()
+
+    def _make_set(self):
+        (name, mark), stack = self.taking, self.shown['stack']
+        whole = not self.shown['left'] and self._keep_taken(stack)      # a piece that could not be had: it would be another set
+        made = self._save(name, stack, None, mark) if whole else None
+        if not made:
+            self.close_code()
+            if not whole:
+                self._tell('not_done')
+            return False
+        self._close_code()
+        self.wear(made)
+        return self._code_used()
+
     def take_from_code(self, index):
         """Only one piece of the code's stack, put on as if chosen on the page."""
         rows = self._shown_rows()
@@ -1743,7 +1842,7 @@ class Page:
 
     def _close_code(self):
         self._let_go()
-        self.shown = self.wishes = None
+        self.shown = self.wishes = self.taking = None
 
     def _shown_rows(self):
         return Bench.together(self.shown['stack']) if self.shown is not None else []
@@ -1964,7 +2063,7 @@ class Page:
             if seen is not None and chosen != self.family:
                 self.turn(chosen)
                 return True
-        found = self.bench is not None and self._look_files()       # a file of this computer went away or came back
+        found = self.bench is not None and any([self._look_files(), self._look_plugins()])      # a file of this computer went away or came back, or a plugin
         given_up = self._followed() or found or self.bench is not None and self.checking() != self.said_checking \
             or self.bench is not None and (self.said_away or self.places is not None and self.places.any()) and self._away() != self.said_away     # a disk came or went
         waiting = self.kept.get('waiting')
@@ -2080,6 +2179,18 @@ class Page:
         return dict(first=sampler['steps'], second=sampler['refine_steps'])
 
     # ---- what the page shows -----------------------------------------------------------------------------------
+    def _brought(self):
+        """The sets that plugins bring (plugin_accelerations), each looked at with read_code(); [] where no plugin has one."""
+        from . import plugin_accelerations, plugin_host
+        try:
+            with plugin_host.of(self.folder):
+                if not plugin_accelerations.installed():
+                    return []
+                return plugin_accelerations.offered(self.machine, {row['family'] for row in self._models()})
+        except Exception:       # noqa: BLE001 - whatever is wrong with a plugin's folder, the page is shown
+            logging.exception('[FreeVideo] The sets of the plugins could not be read')
+            return []
+
     def view(self):
         if self.bench is None:
             return dict(ready=False, failure=self.failure)
@@ -2093,9 +2204,10 @@ class Page:
             for row in sets:
                 stack = self._stack_of(row['id'])
                 row.update(stopped=bool(stack and given_up) and levels.named(row['id'], stack) in given_up, current=row['id'] == self.level, estimate=self.bench.estimate(stack) if stack else None,
-                           changed=bool(stack) and not row['own'] and not self.bench.alike(stack, self.bench.ready_made(row['id'])))
+                           changed=bool(stack) and not row['own'] and (any(entry['id'].startswith(read.PLUGIN) for entry in stack)        # also while it is off
+                                                                                   or not self.bench.alike(stack, self.bench.ready_made(row['id']))))
             shown = None
-            if self.shown is not None:
+            if self.shown is not None and not self.taking:
                 stack = self.shown['stack']
                 shown = dict(name=self.shown['name'], newer=self.shown['newer'], layers=self.bench.layers(stack),
                              estimate=self.bench.estimate(stack), bytes=sum(self._missing(stack).values()),
@@ -2121,6 +2233,11 @@ class Page:
                         can_restore=self.removed is not None, problem=self.problem)
             first, maker = self._first(), self.levels._row(self.levels.values(self.bench.stack)['piece'])
             view['alone'] = self._alone()
+            brought = self._brought()
+            if brought:
+                view['brought'] = [dict(row, **({'level': made} if made else {})) for row in brought for made in [self._made_of(row)]]
+            if self.taking:
+                view['taking'] = self.taking[0]
             view['family'] = self.family
             view['level'], view['second'] = self.level, [one['steps'] for one in maker['first'] if len(one['second']) > 1] if maker else []
             view['seconds'] = first.get('second', [])
@@ -2128,12 +2245,17 @@ class Page:
             view['sizes'] = Seconds.first_sizes(self.kept['ask'], sorted({size for piece in self.bench.data['pieces'].values() if 'sampler' in piece['slots']
                                                                           for size in ((piece.get('params') or {}).get('upscale') or {}).get('choices', ())}, reverse=True))
             if first and self._caches() == [level_choices.NONE] and not any(entry['slot'] == levels.CACHE for entry in self.bench.stack):
-                kept = [row for row in view['groups'] if row['slots'] != [levels.CACHE]]      # none goes with these steps
-                # The fewest steps one goes with: so it is the steps, and not the model. None: it goes with no count.
-                least = min((one['steps'] for one in maker['first'] if one['caches'] != [level_choices.NONE]), default=None)
-                view['cache_steps'], view['groups'] = least if len(kept) < len(view['groups']) else None, kept
-                view['cache_waits'] = dict(steps=first['steps'] < (least or 0), second=self.levels.values(self.bench.stack)['second'] > 0)     # what is in its way
+                view['groups'] = [row for row in view['groups'] if row['slots'] != [levels.CACHE]]      # none goes with these steps
             view['lost'] = sorted(self.lost)
+            samplers = self._samplers()
+            if samplers:
+                view['samplers'] = samplers
+                for one in (view, *filter(None, [shown])):
+                    one['layers'] = [row for row in one['layers'] if row['slots'] != [plugin_pieces.RULE]]
+            plugins = {identity: dict(plugin=said['plugin'], name=said['title']['name'], i18n=said['title']['i18n'], **({'gone': said['gone']} if 'gone' in said else {}))
+                       for identity, said in ((identity, piece.get('brought')) for identity, piece in self.data['pieces'].items()) if said}
+            if plugins:             # whose those pieces are that a plugin brings, and that it is off or was removed
+                view['plugins'] = plugins
             view['makers'] = [row for spec in self.data['specs'].values() for row in spec.get('makers', ())] + component_licenses.makers(
                 row for row in self.offered if self._shows(row['id']))
             view['apply'] = self._apply(view)
@@ -2153,6 +2275,19 @@ class Page:
             return view
         finally:
             self.rows = None
+
+    def _samplers(self):
+        """{value, choices: [{id, name}]}: the ways of taking the steps that plugins bring, for the line beside them; None while there is
+        none. Listed are those that go with the steps of the page's stack. The one it has stays in the list whatever became of it."""
+        rule, stack, pieces = plugin_pieces.RULE, self.bench.stack, self.data['pieces']
+        chosen = next((entry['id'] for entry in stack if entry['slot'] == rule), None)
+        way = next((entry['id'] for entry in stack if entry['slot'] == levels.SAMPLER), None)
+        steps, model = self.levels.values(stack)['first'], resolve.spec_of(self.data, stack)['id']
+        barred = any(one['slot'] == rule for one in pieces.get(way, {}).get('excludes', ()))
+        fits = [identity for identity, piece in pieces.items() if piece['slots'] == [rule] and model in piece['fits']['model'] and not barred
+                and resolve.usable(self.data, identity, self.machine) is None and all(steps >= one.get('steps_below', 0) for one in piece.get('idle', ()))]
+        rows = [*([chosen] if chosen and chosen not in fits else []), *fits]
+        return dict(value=chosen, choices=[dict(id=identity, name=pieces.get(identity, {}).get('show', {}).get('name') or identity.rpartition('/')[2]) for identity in rows]) if rows else None
 
     drawn = ()              # the layers as they were said last
     queued = None           # the queue as it was read for them
@@ -2178,7 +2313,9 @@ class Page:
         for row in layers:
             row['idle'] = before.get(row['id'], {}).get('idle', False)
         self._sized(layers)
-        return dict(layers=layers, level=self.level, goes=self._goes())
+        samplers = self._samplers()
+        return dict(layers=[row for row in layers if row['slots'] != [plugin_pieces.RULE]], level=self.level, goes=self._goes(),
+                    **({'samplers': samplers} if samplers else {}))
 
     def _goes(self):
         """What the pyramid will say after the next undo, redo, restoring, and on each level: as `goes` of a row of the lists."""
@@ -2245,11 +2382,12 @@ class Page:
 
     def _why(self, state, hitches, reason):
         """{reason, piece, other, other_id, kind, all, next} of what the page's key says: what is in the way and of which piece, and what helps.
-        `next`: 'mend', 'restore' and 'retry' are keys of this page (mend, check); None: the state has a key of its own."""
+        `next`: 'mend', 'restore' and 'retry' are keys of this page (mend, check), 'plugin' turns the plugin on that brings the piece;
+        None: the state has a key of its own."""
         said = dict(reason=reason, piece=None, other=None, other_id=None, kind=None, all=[dict(id=row['id'], why=row['why']) for row in hitches] if state == 'cannot' else [], next=None)
         if state == 'cannot':
             row = hitches[0] if hitches else None
-            return dict(said, piece=row and dict(id=row['id'], name=row['name'], slot=row['slot']), other=row and row['other'], other_id=row and row['other_id'], kind=row['slot'] if row else self.bench.unfilled(), next=self._helps())
+            return dict(said, piece=row and dict(id=row['id'], name=row['name'], slot=row['slot']), other=row and row['other'], other_id=row and row['other_id'], kind=row['slot'] if row else self.bench.unfilled(), next='plugin' if row and row['why'] == 'plugin_off' else self._helps())
         if state == 'away':
             return dict(said, next='retry')
         if state == 'lost':
@@ -2278,6 +2416,14 @@ class Page:
             return False
         usual = self.bench.ready_made(self.level if self.level in levels.BUILT_IN else SETS[0])
         return self._change(lambda: self.bench.mend(usual))
+
+    def turn_on(self, plugin):
+        """The launcher's key where a plugin that is off brings a piece. Written down alone: its other parts are of the service, which
+        begins with them. (The web page asks the service itself, which knows that a person pressed it: not in ACTIONS.)"""
+        from . import plugin_host
+        with plugin_host.of(self.folder):
+            done = plugin_host.set_disabled(plugin, False, apply=False)
+        return done is True
 
     def _away(self):
         """The place that holds something of the page's stack and is not there (beside_places.away); None when all are there."""

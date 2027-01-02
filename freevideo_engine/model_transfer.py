@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import download_mirror, model_places, network, processes
+from . import download_hash, download_mirror, model_places, network, processes
 from .monitoring import save
 from .system import system_memory
 from .storage import fingerprint
@@ -177,12 +177,13 @@ class Progress:
 def verify(path, row, progress=None):
     if path.stat().st_size != row['bytes']:
         raise ValueError('Downloaded size differs from the pinned manifest')
-    verify.observed = network.hash_file(path, 'sha256' if row.get('sha256') else 'sha1', not row.get('sha256'),
-                                        discard_cache=True, progress=progress)
+    how = 'sha256' if row.get('sha256') else 'sha1', not row.get('sha256')
+    # Read a moment ago by this process, as it was put together or as its bytes came: not once more.
+    verify.observed = download_hash.known(path, *how) or network.hash_file(path, *how, discard_cache=True, progress=progress)
     return verify.observed == (row.get('sha256') or row['git_blob'])
 
 
-def checked_range_response(response, requested, total, progress):
+def checked_range_response(response, requested, total, progress, pace=None):
     """Validate SDK ranges before writing, including MS's 200 + Content-Range.
 
     The pinned SDK resumes part files but does not validate their ranges. Keep
@@ -210,8 +211,9 @@ def checked_range_response(response, requested, total, progress):
                 received += len(chunk)
                 if received > expected:
                     raise ValueError('Model range exceeded its expected size')
-                progress.update(len(chunk), transfer=True)
-                yield chunk
+                for piece in pace.pieces(chunk) if pace else (chunk,):
+                    progress.update(len(piece), transfer=True)
+                    yield piece
             if received != expected:
                 raise OSError('Model range ended before its expected size')
         finally:
@@ -273,12 +275,27 @@ def sdk_worker(request):
             merging = byte_progress('assemble_progress', target,
                 report=lambda **row: emit(phase='reconstruct', **row))
 
+            from .download_limits import Pace, Share
+            from .provider_resume import Connections, ms_parallel
+            share = Share(request, Path(row['file']).name)
+            def turned_away(status):
+                network.event({}, category=network.model_family(row), source=source, file=target.name, action='parts-ended',
+                              reason='http', http_status=str(status), connections=1)
+            connections = Connections(min(DOWNLOAD_PARALLELS, 16), lambda: share.asked().connections, turned_away)
+            pace = Pace(share, lambda: connections.running)
+
             original_get, original_parallel = _download.requests.get, getattr(_download, '_parallel_download', None)
 
             def get(*args, **kwargs):
                 response = original_get(*args, **kwargs)
                 requested = (kwargs.get('headers') or {}).get('Range')
-                return checked_range_response(response, requested, row['bytes'], progress) if requested else response
+                if requested:
+                    try:
+                        connections.look(response.status_code)
+                    except BaseException:
+                        response.close()
+                        raise
+                return checked_range_response(response, requested, row['bytes'], progress, pace) if requested else response
 
             method='http-ranges' if request.get('manual_ranges') else 'modelscope-ranges'
             emit(phase='backend', backend=method, streams=DOWNLOAD_PARALLELS, part_bytes=DOWNLOAD_PART_SIZE)
@@ -286,8 +303,7 @@ def sdk_worker(request):
             # FreeVideo owns final integrity handling. Passing no SDK hash
             # avoids its delete-and-retry behavior for a rejected download.
             _download.requests.get = get
-            from .provider_resume import ms_parallel
-            _download._parallel_download = lambda *a, **k: ms_parallel(_download, *a, **k)
+            _download._parallel_download = lambda *a, **k: ms_parallel(_download, *a, connections=connections, **k)
             try:
                 if request.get('manual_ranges'):
                     headers={}
@@ -296,7 +312,7 @@ def sdk_worker(request):
                         token=get_token()
                         if token:headers['Authorization']='Bearer '+token
                     ms_parallel(_download,network.model_url(row,source),target,row['bytes'],headers,None,
-                                [Callback(row['file'],row['bytes'])])
+                                [Callback(row['file'],row['bytes'])],connections=connections)
                 else:
                     remote_file = mirror.get('file', row['file'])
                     local_dir = (stage / Path(row['file']).parent
@@ -306,6 +322,7 @@ def sdk_worker(request):
                         file_size=row['bytes'], expected_sha256=None, progress_callbacks=[Callback])
                     _land_remote_path(stage, target, remote_file)
             finally:
+                share.leave()
                 _download.requests.get = original_get
                 if original_parallel is not None:
                     _download._parallel_download = original_parallel
@@ -486,6 +503,12 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
                    allow_model_restart=plan.get('allow_model_restart', False))
     if plan.get('manual_ranges') or source == 'mirror':     # an address of the person's own: plain requests for parts of the file, no provider's API
         request['manual_ranges']=True
+    from . import download_limits
+    limits = download_limits.Share(networking, path.name)
+    if limits.path:
+        request['limits_path'] = str(limits.path)
+        if not request['require_xet'] and limits.names():
+            request['follow_limits'] = True
     save(report / 'request.json', request)
     state = dict(phase='connect', last_activity=time.monotonic(), done_bytes=0, transfer_bytes=0)
     state_lock = threading.Lock()
@@ -538,7 +561,8 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
         prior_backend = None
         prior_io = 0
         compare = dict(thread=None, rates={}, checks=0, at=None, current=0.)
-        moving = None
+        moving = under = None
+        unfollowed = set()
         alternatives = []
         if (row['bytes'] >= 128 * MiB and not networking.get('manual_source_switch') and not request['require_xet']
                 and not plan.get('manual_ranges') and source != download_mirror.KEY):
@@ -568,6 +592,20 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
             timeout = (max(STALL_SECONDS, row['bytes'] / (8*MiB)) if current['phase'] in ('verify', 'reconstruct')
                        else DOWNLOAD_STALL_SECONDS if current['phase'] == 'download' and current.get('done_bytes')
                        else CONNECT_STALL_SECONDS)
+            allowed = limits.asked().rate
+            if allowed is not None:
+                timeout += download_limits.MOST_CONNECTIONS * download_limits.BLOCK_BYTES / allowed
+            if current.get('backend') == 'hf-xet' and current['phase'] not in ('transfer_complete', 'verify', 'ready', 'failed'):
+                names = [name for name in limits.names() if name not in unfollowed]
+                if names:
+                    # Xet has no such limit, and what it has begun only it can finish.
+                    unfollowed.update(names)
+                    limits.without_effect(networking, *names, category=network.model_family(row), source=source, method='hf-xet')
+            most = None
+            if allowed is not None and current.get('backend') != 'hf-xet':
+                most = download_limits.file_part(networking, Path(row['file']).name)
+            if most != under:
+                under, moving = most, None      # what came under another limit says nothing about the source now
             if time.monotonic() - current['last_activity'] > timeout:
                 failure = 'stalled-transfer'
                 break
@@ -576,9 +614,11 @@ def run_sdk(source, row, path, plan, progress_callback, networking, transfer_com
                     moving = (time.monotonic(), current['done_bytes'])
                     compare['at'] = moving[0] + network.SWITCH_AFTER_SECONDS
                 from .provision import model_headers
-                better = network._faster_source(compare, time.monotonic(), moving[0], moving[1], current['done_bytes'],
-                                                row['bytes'], alternatives, 5, None, networking,
-                                                network.model_family(row), model_headers, full_restart=True)
+                # A source that gives half of what it may, or more, is left for no other.
+                held = most is not None and (current['done_bytes'] - moving[1]) >= max(.001, time.monotonic() - moving[0]) * most / 2
+                better = None if held and not compare['thread'] else network._faster_source(
+                    compare, time.monotonic(), moving[0], moving[1], current['done_bytes'], row['bytes'], alternatives, 5, None, networking,
+                    network.model_family(row), model_headers, full_restart=True, **(dict(most=most) if most is not None else {}))
                 if better is not None:
                     from .download_settings import current as settings, SwitchRequested
                     failure = 'faster-source'
@@ -929,6 +969,7 @@ def set_aside_partials(row, path, networking):
 
 
 def _download_round(row, path, plan, progress_callback, headers_for, *, transfer_complete=None):
+    from .download_limits import Share
     networking = dict(plan.get('network', {}), allow_model_restart=plan.get('allow_model_restart', False))
     candidates = network.model_urls(networking, row)
     family = network.model_family(row)
@@ -959,7 +1000,7 @@ def _download_round(row, path, plan, progress_callback, headers_for, *, transfer
             while attempt < SAME_SOURCE_ATTEMPTS:
                 route, before = routes[route_index], retained_payload(stage, row)
                 network.event(networking, category=family, source=name, file=path.name, action='attempt',
-                              route=route, method='native-sdk', resume_bytes=before)
+                              route=route, method='native-sdk', resume_bytes=before, **Share(networking, path.name).noted())
                 try:
                     kwargs = ({'transfer_complete': transfer_complete}
                               if transfer_complete is not None else {})

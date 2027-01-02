@@ -1,0 +1,1 @@
+export{ro as queueClient}from"./opening-DpIkTnRV.js";

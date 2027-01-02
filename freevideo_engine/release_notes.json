@@ -1,37 +1,74 @@
 {
   "schema": 1,
-  "product_version": "0.9.2",
+  "product_version": "0.9.3",
   "en": {
-    "summary": "Plugins can be installed by pasting a GitHub address; the workflows that come with a plugin appear on the canvas; videos can be edited with a plugin.",
+    "summary": "Images can be changed right on the canvas; creations can be kept in a private folder; a character's four views keep the style of its image; scripts can be written on a card.",
     "changes": [
-      "Plugins: choose \"Install\" on the Plugins page and paste a plugin's GitHub address to install it; new versions are updated there too.",
-      "Plugin workflows: after a plugin is installed, the workflows that come with it appear under \"Workflows\" on the canvas, grouped by plugin.",
-      "Video editing: with the FreeDirector plugin installed, mark something in a video and describe the change in a sentence, such as making a chair red; it works on the canvas, in Create, in Edit and in Creations.",
-      "Agent: add an Agent card on the canvas, connect your own Claude Code, and link it to an Edit video card; a sentence is then enough to change a video, without marking anything.",
-      "Canvas: once a shot card is done, Download, View, Duplicate and Delete stand under it.",
-      "ComfyUI workflows: drop a .json file on the canvas or the creation panel, and the prompt, size, length and LoRAs that can be read from it are filled in.",
-      "Updates: Settings shows what a new version changes before you update.",
-      "Phones: in Edit, parts are easier to select by touch, and the box for Auto edit is wider.",
-      "Menus: long menus scroll to the end, and Expand image has a row of its own.",
-      "Redraw area: fixed a problem where, for videos of some lengths, a finished redraw was reported as not finished."
+      "Canvas: an image can be expanded, or redrawn in one area, right on its card, with no window to open.",
+      "Workflows: one placed on the canvas comes with a sentence on how to use it, and its example video, image or sound can be replaced with your own.",
+      "Characters: the four views made from an image keep its style, and the prompts used for them can be read and changed.",
+      "Characters: a character can have other names, and any of them in a prompt means the same character.",
+      "Canvas: write a script on its card and choose \"Break into shots\" to get a group of shot cards, one for each shot.",
+      "Characters, scenes and props: several can be deleted at once, and restored from \"Recently deleted\".",
+      "Private folder: creations moved into it no longer appear in the library on this computer, and their files are encrypted.",
+      "Plugins: a plugin's page shows its author's introduction, and one in the list installs with a single press; after it is uninstalled, a card that uses it can install it again.",
+      "MAGI-2: where it is installed, its program is updated by itself when a video is made, and the model is not downloaded again.",
+      "Windows: FreeVideo opens faster from its desktop icon, after it has been opened once or twice on the new version.",
+      "Graphics memory: when another program is using the graphics card, generation waits and continues by itself once there is room.",
+      "Fixed: videos still playing sound after leaving the library, FreeDirector not updating, and the plugin market not opening when GitHub cannot be reached."
     ]
   },
   "zh": {
-    "summary": "粘贴 GitHub 地址就能安装插件；插件自带的工作流会出现在画布上；视频可以用插件编辑。",
+    "summary": "画布上可以直接修改图片；新增隐私文件夹；角色的四个视角保持原图画风；剧本可以直接在卡片上写。",
     "changes": [
-      "插件：在插件页点“安装”，粘贴插件的 GitHub 地址就能安装；有新版时，在插件页更新。",
-      "插件工作流：安装插件后，它自带的工作流会出现在画布的“工作流”里，按插件名排列。",
-      "视频编辑：安装 FreeDirector 插件后，圈出要改的东西，写一句话就能修改视频，例如把椅子改成红色；画布、创作面板、剪辑视图和作品库都能用。",
-      "Agent：在画布上添加 Agent 卡，连接自己的 Claude Code，再连到视频编辑卡，写一句话就能修改视频，不用圈选。",
-      "画布：视频卡做好以后，下载、查看、创建副本、删除等按钮排在卡片下方。",
-      "ComfyUI 工作流：把 .json 文件拖到画布或创作面板，能读出的提示词、尺寸、时长和 LoRA 会填好。",
-      "更新：设置里可以先看到新版本改了什么，再决定是否更新。",
-      "手机：剪辑视图里点选片段更稳，自动剪辑的输入框更宽。",
-      "菜单：较长的菜单可以完整滚动查看，“扩展画面”单独成一行。",
-      "局部重绘：修复部分时长的视频重绘完成后，提示“没完成”的问题。"
+      "画布：图片可以直接在卡片上扩展画面和局部重绘，不再打开窗口。",
+      "工作流：放到画布上时附有一句用法说明，示例视频、图片和声音可以换成自己的。",
+      "角色：从图片生成的四个视角保持原图的画风，生成用的提示词可以查看和修改。",
+      "角色：可以填写其他称呼，提示词里写哪一个，用的都是同一个角色。",
+      "画布：在剧本卡上直接写剧本，点“拆分镜”就得到一组视频卡，每张是一个镜头。",
+      "角色、场景和道具：可以一次删除多个，删除后能在“最近删除”里恢复。",
+      "隐私文件夹：作品移进去后，这台电脑的作品库里不再显示，文件加密保存。",
+      "插件：插件页显示作者写的介绍，列表里的插件点一次“安装”就能装好；卸载后，用到它的卡片上可以重新安装。",
+      "MAGI-2：已经安装的，生成视频时会自动更新运行程序，模型不用重新下载。",
+      "Windows：双击桌面图标后，FreeVideo 打开得更快；更新后要先打开一两次。",
+      "显存：其他程序占用显卡时，生成会先等待，显存空出后自动继续。",
+      "修复：离开作品库后视频仍有声音、FreeDirector 无法更新、连接不上 GitHub 时插件市场打不开的问题。"
     ]
   },
   "history": [
+    {
+      "product_version": "0.9.2",
+      "en": {
+        "summary": "Plugins can be installed by pasting a GitHub address; the workflows that come with a plugin appear on the canvas; videos can be edited with a plugin.",
+        "changes": [
+          "Plugins: choose \"Install\" on the Plugins page and paste a plugin's GitHub address to install it; new versions are updated there too.",
+          "Plugin workflows: after a plugin is installed, the workflows that come with it appear under \"Workflows\" on the canvas, grouped by plugin.",
+          "Video editing: with the FreeDirector plugin installed, mark something in a video and describe the change in a sentence, such as making a chair red; it works on the canvas, in Create, in Edit and in Creations.",
+          "Agent: add an Agent card on the canvas, connect your own Claude Code, and link it to an Edit video card; a sentence is then enough to change a video, without marking anything.",
+          "Canvas: once a shot card is done, Download, View, Duplicate and Delete stand under it.",
+          "ComfyUI workflows: drop a .json file on the canvas or the creation panel, and the prompt, size, length and LoRAs that can be read from it are filled in.",
+          "Updates: Settings shows what a new version changes before you update.",
+          "Phones: in Edit, parts are easier to select by touch, and the box for Auto edit is wider.",
+          "Menus: long menus scroll to the end, and Expand image has a row of its own.",
+          "Redraw area: fixed a problem where, for videos of some lengths, a finished redraw was reported as not finished."
+        ]
+      },
+      "zh": {
+        "summary": "粘贴 GitHub 地址就能安装插件；插件自带的工作流会出现在画布上；视频可以用插件编辑。",
+        "changes": [
+          "插件：在插件页点“安装”，粘贴插件的 GitHub 地址就能安装；有新版时，在插件页更新。",
+          "插件工作流：安装插件后，它自带的工作流会出现在画布的“工作流”里，按插件名排列。",
+          "视频编辑：安装 FreeDirector 插件后，圈出要改的东西，写一句话就能修改视频，例如把椅子改成红色；画布、创作面板、剪辑视图和作品库都能用。",
+          "Agent：在画布上添加 Agent 卡，连接自己的 Claude Code，再连到视频编辑卡，写一句话就能修改视频，不用圈选。",
+          "画布：视频卡做好以后，下载、查看、创建副本、删除等按钮排在卡片下方。",
+          "ComfyUI 工作流：把 .json 文件拖到画布或创作面板，能读出的提示词、尺寸、时长和 LoRA 会填好。",
+          "更新：设置里可以先看到新版本改了什么，再决定是否更新。",
+          "手机：剪辑视图里点选片段更稳，自动剪辑的输入框更宽。",
+          "菜单：较长的菜单可以完整滚动查看，“扩展画面”单独成一行。",
+          "局部重绘：修复部分时长的视频重绘完成后，提示“没完成”的问题。"
+        ]
+      }
+    },
     {
       "product_version": "0.9.1",
       "en": {
@@ -414,43 +451,6 @@
           "台词和配乐：印地语、泰语、希腊语、希伯来语等语言的台词，会标注成各自的语言；用英文写明不要配乐时，成片更少出现配乐。",
           "安装和退出：首次安装可以取消，下次从停下的地方接着装；会保留你设置的下载源；停止或退出 FreeVideo 时，还没有做完的图片也会先问一声。",
           "修复：磁盘已满时，画布和作品照常保留，腾出空间后就能继续；网络断开后，生成中的视频会接着做；显存不够时，可以看到需要多少、现在空闲多少；计算结果有误时，会自动重新生成一次。"
-        ]
-      }
-    },
-    {
-      "product_version": "0.7.9",
-      "en": {
-        "summary": "Prompts show the media they name, the canvas is clearer, and with enough memory the next video starts sooner.",
-        "changes": [
-          "A sooner start: on NVIDIA cards with enough memory, after changing the size, length, first frame, references or LoRAs, the next video usually no longer reads the whole video model again.",
-          "Media in prompts: pictures, videos and sounds named in a prompt show as chips with a small picture, and their numbers follow a new order. A prompt that names removed media says so first; one key takes those words out and generates.",
-          "Auto edit: say what you want in Edit, and the connected AI assistant picks, orders and trims the clips. Each sentence can be undone as a whole.",
-          "Canvas, viewing: point at a card or select it, and its links light up and say what they are for. Tidy up leaves fewer crossings. Zooming and moving are smoother with many cards.",
-          "Generating: video cards on the canvas can be set to Fast in Details. A card without a prompt gets a reminder in its input box first. With Enhance on, a queued video has its prompt rewritten when its turn comes.",
-          "Canvas, AI: \"clear the canvas\", \"tidy up\", \"undo\" and the like happen at once. An assistant at work on something else says so.",
-          "Not enough memory: the reason, a size that fits and a way to free memory are on one card; one press continues.",
-          "Creations: several selected creations download in one go. Info shows time, size, length and seed at once. On phones, finished videos show their picture and finishing time.",
-          "Languages: German, Spanish, French, Indonesian, Brazilian Portuguese, Russian, Turkish and Ukrainian are added; choose one in Settings › Appearance.",
-          "Setup and updates: on Windows the first setup no longer downloads Git. A blocked download continues another way. When a disk fails, is disconnected or cannot be written to, the message says which. Models can be downloaded into very deep Windows folders.",
-          "Disk space: finished videos leave smaller records, and the temporary files of the setup are removed once everything has been checked.",
-          "Fixed: a new launcher opens when an old one has stopped responding; once a canvas is deleted for good, the words written on it are cleared from the canvas records as well; cleaning up and deleting conversations keep the pictures that creations still use. Security checks for local access are improved."
-        ]
-      },
-      "zh": {
-        "summary": "提示词里能直接看到素材，画布更清楚；内存充足时，接着生成下一条开始得更快。",
-        "changes": [
-          "开始得更快：使用 NVIDIA 显卡、内存充足时，换尺寸、时长、首帧、参考或 LoRA 后接着生成，通常不再重新读取整个视频模型。",
-          "提示词里的素材：提到的图片、视频和声音会显示成带小图的标记，换了次序，编号跟着改；提到已移除的素材时会先提醒，一键去掉这几个字再生成。",
-          "自动剪辑：在剪辑视图说一句话，已连接的 AI 助手会挑选片段、调整顺序和长短；每一句都能整句撤销。",
-          "画布 · 查看：指向或选中一张卡时，和它相连的线会亮出并写明用途；“整理”会让连线少交叉；卡片很多时，缩放和移动更流畅。",
-          "生成：画布的视频卡可以在“详情”里选“极速”档；没写提示词时，输入框里会先提醒；开着提示词增强时，排队的视频会在轮到时先改写提示词。",
-          "画布 · AI：“清空画布”“整理”“撤销”这类话会马上执行；AI 助手正在处理别的事情时会写明。",
-          "内存不够时：说明、能做的尺寸和清理都在同一张卡片上，按一下就能接着做。",
-          "作品：选中的多个作品可以一次下载；“信息”里一眼能看到用时、尺寸、时长和种子；手机上会显示成片的缩略图和完成时间。",
-          "语言：新增德语、西班牙语、法语、印尼语、葡萄牙语（巴西）、俄语、土耳其语和乌克兰语，可在“设置 › 外观”里选择。",
-          "安装和更新：Windows 上第一次安装不再下载 Git；下载被挡住时会换一种方式接着下；磁盘出错、断开或没有写入权限时，会写明是哪一种；很深的 Windows 文件夹里也能下载模型。",
-          "磁盘占用：做完的视频留下的记录更小；安装时用过的临时文件，检查通过后会自动清理。",
-          "修复：启动器停止响应时，可以直接打开新的启动器；永久删除画布后，画布上写过的文字也会从画布记录中清除；清理文件和删除对话时，会保留作品仍在使用的图片。另外改进了本机访问的安全检查。"
         ]
       }
     }

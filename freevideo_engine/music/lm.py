@@ -11,6 +11,7 @@ import torch
 import yaml
 from transformers.generation.logits_process import LogitsProcessorList, RepetitionPenaltyLogitsProcessor
 from transformers.generation.streamers import BaseStreamer
+from .. import room
 from . import words
 from .constrained_logits import MetadataConstrainedLogitsProcessor, FSMState
 from .lm_constants import DEFAULT_LM_INSTRUCTION
@@ -269,6 +270,7 @@ class InstrumentalLM:
         with torch.inference_mode():
             for step in tqdm(range(max_new_tokens), desc='LLM Constrained Decoding', unit='token', disable=self.disable_tqdm):
                 outputs = self._forward_pass(model, generated_ids, model_kwargs, past_key_values, use_cache)
+                room.beat('compose', step + 1, 'token')
                 next_token_logits = outputs.logits[:, -1, :]
                 if constrained_processor is not None:
                     next_token_logits = constrained_processor(generated_ids, next_token_logits)
@@ -319,6 +321,7 @@ class InstrumentalLM:
         with torch.inference_mode():
             for step in tqdm(range(max_new_tokens), desc='LLM CFG Generation', unit='token', disable=self.disable_tqdm):
                 outputs = self._forward_pass(model, generated_ids, model_kwargs, past_key_values, use_cache)
+                room.beat('compose', step + 1, 'token')
                 next_token_logits = outputs.logits[:, -1, :]
                 cond_logits = next_token_logits[cond_start_idx:cond_start_idx + batch_size]
                 uncond_logits = next_token_logits[uncond_start_idx:uncond_start_idx + batch_size]

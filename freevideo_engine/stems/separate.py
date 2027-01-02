@@ -7,6 +7,7 @@ length of the track and every output has exactly the length of the input. When t
 few chunks at a time, fewer go together (within_memory).
 """
 from fractions import Fraction
+import itertools
 import logging
 import os
 from pathlib import Path
@@ -61,10 +62,9 @@ def model_function(model, device):
 
 def card_full(error):
     """Whether the card had no room: the allocator's own failure, or that of a CUDA call outside it (a kernel, a Fourier plan)."""
-    import torch
+    from ..card_again import full
     text = str(error).lower()
-    return isinstance(error, torch.OutOfMemoryError) or isinstance(error, RuntimeError) and (
-        'out of memory' in text or 'cufft_alloc_failed' in text)
+    return full(error) or isinstance(error, RuntimeError) and ('out of memory' in text or 'cufft_alloc_failed' in text)
 
 
 def within_memory(run, aside=None):
@@ -169,39 +169,47 @@ def read_audio(path):
 
 def write_wav(path, audio, *, exact=False):
     """Atomically write float [2, samples] as 16-bit PCM at 44.1 kHz. `exact` scales by 32768, the divisor the readers use,
-    so samples read from a 16-bit file are written back unchanged (the default scales by 32767)."""
+    so samples read from a 16-bit file are written back unchanged (the default scales by 32767). `audio` may also be an
+    iterator of such pieces, one after another."""
     path = Path(path)
-    audio = np.asarray(audio)
-    pcm = (np.clip(np.rint(audio.T * 32768), -32768, 32767) if exact else np.rint(np.clip(audio.T, -1, 1) * 32767)).astype('<i2')
+    pieces = [np.asarray(audio)] if not hasattr(audio, '__next__') else audio
     temporary = path.with_name('.' + path.name + '.partial')
     try:
         with wave.open(str(temporary), 'wb') as output:
-            output.setnchannels(audio.shape[0])
-            output.setsampwidth(2)
-            output.setframerate(SAMPLE_RATE)
-            output.writeframes(pcm.tobytes())
+            first = True
+            for piece in pieces:
+                if first:
+                    output.setnchannels(piece.shape[0])
+                    output.setsampwidth(2)
+                    output.setframerate(SAMPLE_RATE)
+                    first = False
+                pcm = np.clip(np.rint(piece.T * 32768), -32768, 32767) if exact else np.rint(np.clip(piece.T, -1, 1) * 32767)
+                output.writeframesraw(pcm.astype('<i2').tobytes())
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
 def write_mp4(path, audio, bit_rate=192_000):
-    """AAC in an audio-only MP4, the container the timeline takes for generated media; replaced atomically."""
+    """AAC in an audio-only MP4, the container the timeline takes for generated media; replaced atomically. `audio` is float
+    [2, samples], or an iterator of such pieces."""
     import av
     path = Path(path)
-    audio = np.asarray(audio, np.float32)
+    pieces = [np.asarray(audio, np.float32)] if not hasattr(audio, '__next__') else audio
     partial = path.with_name('.' + path.name + '.partial')
     try:
         with av.open(str(partial), 'w', format='mp4', options={'movflags': 'faststart'}) as writer:
             stream = writer.add_stream('aac', rate=SAMPLE_RATE, layout='stereo')
             stream.codec_context.bit_rate = bit_rate
-            step = 1024 * 32
-            for offset in range(0, audio.shape[1], step):
-                frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(audio[:, offset:offset + step]),
-                                                   format='fltp', layout='stereo')
-                frame.sample_rate, frame.pts, frame.time_base = SAMPLE_RATE, offset, Fraction(1, SAMPLE_RATE)
-                for packet in stream.encode(frame):
-                    writer.mux(packet)
+            step, at = 1024 * 32, 0
+            for piece in pieces:
+                for offset in range(0, piece.shape[1], step):
+                    part = np.ascontiguousarray(piece[:, offset:offset + step], np.float32)
+                    frame = av.AudioFrame.from_ndarray(part, format='fltp', layout='stereo')
+                    frame.sample_rate, frame.pts, frame.time_base = SAMPLE_RATE, at, Fraction(1, SAMPLE_RATE)
+                    at += part.shape[1]
+                    for packet in stream.encode(frame):
+                        writer.mux(packet)
             for packet in stream.encode():
                 writer.mux(packet)
         os.replace(partial, path)
@@ -212,10 +220,23 @@ def write_mp4(path, audio, bit_rate=192_000):
 def card_ready(limit_bytes=None):
     """Hold this process to the card's own memory: Windows would answer a full card with system memory, many times
     slower, instead of the failure that makes the parts smaller. `limit_bytes` is the limit the user set, if any."""
-    import torch
-    from .. import gpu_budget
-    free, total = torch.cuda.mem_get_info()
-    gpu_budget.configure(torch, free, min(limit_bytes, total) if limit_bytes else None, reserve_bytes=256 * 2 ** 20)
+    from .. import room
+    from ..card_again import KEEP
+    room.off()
+    room.hold(cap=limit_bytes or None, keep=KEEP)
+
+
+def _watched(function, audio, progress, device):
+    """separate_array; the limit follows what there is of the card after every batch."""
+    from .. import room
+    parts = itertools.count(1)
+
+    def done(fraction):
+        made = next(parts)
+        room.beat('separate', made, 'batch', left=round(made / fraction) - made)
+        progress(fraction)
+    with room.pace.guard(device=device):
+        return separate_array(function, audio, progress=done)
 
 
 def separate_file(source, out_dir, weights, *, device='cuda', limit_bytes=None, processor=False,
@@ -243,7 +264,7 @@ def separate_file(source, out_dir, weights, *, device='cuda', limit_bytes=None, 
                              (lambda: model_function(model.to('cpu'), 'cpu')) if processor else None) if placed else \
         model_function(load_model(weights, 'cpu'), 'cpu')
     lift = lift_for_model(audio)
-    stems = separate_array(function, torch.from_numpy(audio * np.float32(lift)), progress=progress)
+    stems = _watched(function, torch.from_numpy(audio * np.float32(lift)), progress, device)
     if lift != 1.:
         stems = {name: track / lift for name, track in stems.items()}
     peak = torch.cuda.max_memory_allocated() / 2 ** 30 if device == 'cuda' else None

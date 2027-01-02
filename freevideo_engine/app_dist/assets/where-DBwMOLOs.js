@@ -1,0 +1,1 @@
+export{do as goTo,fo as placeWord}from"./opening-DpIkTnRV.js";

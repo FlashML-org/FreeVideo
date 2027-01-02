@@ -1054,7 +1054,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
         speech: () => voiceFromPrompt(),
         // One rewrite runs at a time, so the subjects of the text it was given are the ones its numbers refer to.
         // Placeholders of media taken out or turned off name nothing the model is given: left out, as in the request.
-        prepare: text => { text = withoutReferenceGaps(text, mediaRows(node), t); const out = expandCast(timedRun() ? timedText(text, Number(value(node, 'seconds'))) : text, mediaRows(node), {continued: Boolean(extension.source)}); rewriteSubjects = out.subjects; return out.text; },
+        prepare: text => { text = withoutReferenceGaps(text, mediaRows(node), t); const out = expandCast(timedRun() ? timedText(text, Number(value(node, 'seconds'))) : text, mediaRows(node), {continued: Boolean(extension.source)}); rewriteSubjects = [...out.subjects, ...(out.places ?? [])]; return out.text; },
         restore: text => restoreCast(text, rewriteSubjects), display: text => shownRewrite(text, t('en', 'zh')) ?? text,
         // The rewrite has its own report; the video's report entry is not touched.
         onReport: row => { node.freevideoPromptReportId = row.rewrite_report_id || row.report_id; },
@@ -3470,7 +3470,7 @@ export function openStudio(node, {extendFrom = null} = {}) {
             snapshot = withShownEstimate(snapshot, node.id, shownEstimate);
             // The prompt as it is now goes with the request, with what its rewrite reads; the box is not touched later.
             if (queuedEnhance) Object.assign(snapshot.output[node.id].inputs, {text: queuedEnhance.original,
-                freevideo_enhance: {...queuedEnhance, subjects: rewriteSubjects.map(subject => ({handle: subject.handle ?? subject.name}))}});
+                freevideo_enhance: {...queuedEnhance, subjects: rewriteSubjects.map(subject => ({handle: subject.handle ?? subject.name, ...(subject.place ? {place: subject.place, picture: subject.picture} : {})}))}});
             const seedIndex = node.widgets.findIndex(w => w.name === 'seed');
             // The request this node last sent, for a queue-stage report: its settings are read from it (the report keeps only numbers and fixed words).
             node.freevideoRunSnapshot = snapshot;

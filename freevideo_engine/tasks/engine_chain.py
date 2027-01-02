@@ -46,7 +46,8 @@ def graph_inputs(graph, node, folders):
     inputs.update(shown_estimate=generation.shown_estimate(graph, node), not_rewritten=request_left(graph, node),
                   requested_level=generation.requested_level(graph, node), attention=generation.chosen_attention(graph, node),
                   chosen_set=generation.chosen_set(graph, node), model=model, model_lora=model_lora,
-                  model_sparse=generation.chosen_sparse(graph, node), not_used=generation.not_used(graph, node))
+                  model_sparse=generation.chosen_sparse(graph, node), not_used=generation.not_used(graph, node),
+                  step_rule=generation.chosen_rule(graph, node))
     for name, value in (row.get('inputs') or {}).items():
         if name in (*generation.GRAPH_ONLY_KEYS, ENHANCE_KEY):
             continue

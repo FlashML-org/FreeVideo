@@ -366,8 +366,6 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
             { app1: top[0].name, gb1: top[0].gb, app2: top[1].name, gb2: top[1].gb })
             : top.length ? t('{app1} ({gb1}) uses the most.', '占用最多的是 {app1}（{gb1}）。', { app1: top[0].name, gb1: top[0].gb }) : '';
     };
-    const holderNames = holders => (Array.isArray(holders) ? holders : []).slice(0, 3)
-        .map(row => `${String(row?.name || '').slice(0, 60)}\u00a0${((row?.bytes || 0) / 2 ** 30).toFixed(1)}\u00a0GB`).join(t(', ', '、'));
     // Closing the listed programs frees only what they hold: when that is less than the model was short, naming them
     // would send the user to close programs for nothing, so the sentence says how much is missing instead (null: say the programs).
     const shortOf = error => {
@@ -588,10 +586,8 @@ export function createPromptEnhancer({node, input, editor, api, context, setText
                     showDownload(row.done || 0, row.total || 0);
                 } else if (row.phase === 'waiting_gpu') {
                     clock?.pause();
-                    // The rewrite starts by itself once enough graphics memory is free.
-                    const short = Math.max(0.1, (row.gpu_short_bytes || 0) / 2 ** 30).toFixed(1), names = holderNames(row.gpu_holders);
-                    show(names ? t('Waiting for {short}\u00a0GB more graphics memory to rewrite. In use: {names}.', '显存不足，再空出 {short}\u00a0GB 后自动增强。正在占用：{names}。', { short, names })
-                        : t('Waiting for {short}\u00a0GB more graphics memory to rewrite.', '显存不足，再空出 {short}\u00a0GB 后自动增强。', { short }), 'progress');
+                    // The rewrite starts by itself once enough graphics memory is free: the same words as wherever something waits for it.
+                    show(t('Waiting for graphics memory. It continues when there is enough.', '等待显存，足够后自动继续。'), 'progress');
                 } else if (action !== 'install') {
                     clock?.set(row.phase === 'rewriting' ? 'rewriting' : 'preparing', row.phase);
                 }

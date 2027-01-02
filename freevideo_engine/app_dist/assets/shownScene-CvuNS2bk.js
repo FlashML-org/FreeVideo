@@ -1,1 +1,0 @@
-export{Pn as bindScene,Fn as shownScene}from"./opening-CU6laG0w.js";

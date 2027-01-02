@@ -33,31 +33,116 @@ DEFINITIONS = re.compile(r'^\s*subject_definitions:(?:[\s\S]*?\n\s*\n(?=[a-z_]+:
 # The people as the page defines them (web/cast_mention.js expandCast), before the places and objects.
 WRITTEN = re.compile(r'subject_definitions: ([\s\S]*?(?:its appearance|its voice)\.)(?=\n\n| setting: | prop: )')
 PERSON = re.compile(r'<Subject (\d+)> (is [\s\S]*?(?:its appearance|its voice)\.)(?= <Subject \d+> is |$)')
+# A scene or a prop in the definitions: where each one starts, what the rewrite calls it, and the whole line as the page writes it.
+TOLD = re.compile(r'(?<!\S)(?=(?:setting|prop): |<Subject \d+> is )')
+THING = re.compile(r'(setting|prop): ([^:.<\n]+?)(?= \(also called |[:.<\n]|$)')
+LINE = re.compile(r'(setting|prop): (.+?)(?: \(also called [^()\n]*\))?(?:: [^\n]*?)?\. <Picture (\d+)> shows the (?:place|object)\.')
+OPENS = frozenset('A An The In At On By To From Near Inside Outside Behind Beside Around Across Through Along Under Over And But As When While Then With'.split())
+# A person's line where the rewrite wrote their name its own way ("Chen Yi" for 陈姨).
+SAID_AS = re.compile(r'<Subject (\d+)> is ([A-Z][\w\u2019\'-]*(?: [A-Z][\w\u2019\'-]*){0,3})(?= \(also called |: |\. |\.$)')
+# Spoken lines and what stands in quotes: a name there is said, or written on something, and stays as it is.
+KEPT = re.compile(r'<d>[\s\S]*?</d>|\u201c[^\u201d\n]*\u201d|"[^"\n]*"|「[^」\n]*」|『[^』\n]*』|《[^》\n]*》')
+RETAINED = re.compile(r'(?m)^retention_analysis:[^\n]*(?:\n(?![a-z_]+:)[^\n]+)*')
+OTHER_LETTERS = re.compile('[\u0370-\u1fff\u2e80-\ud7ff\uf900-\ufaff]')    # not written in Latin letters
+
+
+def names_back(words, about, people, places):
+    """`words` with what the rewrite calls each of those it was told of as they are known here. `people`: {number: (name, what to
+    write)}, `places`: {(kind, picture): (name, what to write)}. Which is which is told by the number, or the kind and the picture,
+    its definition (in `about`) gives, never by the order. One the words do not name at all is put into what stays as it was: its
+    definition and its picture go with the name. The twin of web/cast_mention.js namesBack (tests/fixtures/rewrite_places.json)."""
+    called = {}
+    for part in TOLD.split(about):
+        thing, person, pictures = THING.match(part), SAID_AS.match(part), set(re.findall(r'<Picture (\d+)>', part))
+        known = places.get((thing.group(1), int(*pictures))) if thing and len(pictures) == 1 else None
+        if person and OTHER_LETTERS.search(people.get(int(person.group(1)), ('',))[0]):
+            thing, known = person, people[int(person.group(1))]
+        if known:
+            called.setdefault(thing.group(2).strip(), set()).add(known[1])
+    for name, put in [*people.values(), *places.values()]:
+        if OTHER_LETTERS.search(name):
+            called.setdefault(name, set()).add(put)
+    called = {written: found.pop() for written, found in called.items() if written and len(found) == 1}
+
+    def put(found):
+        name = found.group()
+        if name not in called:
+            return name             # what is kept
+        before, after = words[:found.start()], words[found.end():]
+        if OTHER_LETTERS.search(name):
+            # One letter alone is a name only where it stands by itself: 雨 is not the one in 暴雨.
+            return name if len(name) == 1 and (OTHER_LETTERS.search(before[-1:]) or OTHER_LETTERS.search(after[:1])) else called[name]
+        # "Park" is not the one in "Park Street" or "Hyde Park".
+        before = re.search(r'([A-Z]\w*) $', before)
+        return name if re.match(r' [A-Z]', after) or before and before.group(1) not in OPENS else called[name]
+
+    def whole(name):
+        return re.escape(name) if OTHER_LETTERS.search(name) else r'(?<!\w)%s(?!\w)' % re.escape(name)
+    if called:
+        words = re.sub(r'%s|(?<!@)(?:%s)' % (KEPT.pattern, '|'.join(map(whole, sorted(called, key=len, reverse=True)))), put, words)
+    everyone, rest, there = [put for _, put in [*people.values(), *places.values()]], words, set()
+    for name in sorted(everyone, key=len, reverse=True):        # a name that only begins another is not named by it
+        rest, times = re.subn(re.escape(name) + r'(?!(?<=[A-Za-z0-9_])\w)', ' ', rest)
+        there.update([name] if times else ())
+    left = [put for put in everyone if put not in there]
+    kept = RETAINED.search(words) if left else None
+    if kept:
+        line = kept.group().rstrip()
+        words = words[:kept.start()] + line + ('' if line[-1] in '.。' else '.') + ''.join(' %s: fully_preserved.' % put for put in left) + words[kept.end():]
+    return words
+
+
+def _places(subjects):
+    """{(kind, picture): handle} of the entries of `subjects` that are scenes and props."""
+    return {(row.get('place'), row.get('picture')): row.get('handle') for row in subjects or ()
+            if isinstance(row, dict) and row.get('place') in ('setting', 'prop') and type(row.get('picture')) is int}
 
 
 def restore_cast(text, subjects):
     """The rewrite as the page shows it (web/cast_mention.js restoreCast): each <Subject N> back to its @mention."""
     text = '' if text is None else str(text)
+    rows = subjects if isinstance(subjects, list) else []
     handles = [(subject.get('handle') or subject.get('name')) if isinstance(subject, dict) else None
-               for subject in (subjects if isinstance(subjects, list) else [])]
+               for subject in rows if not (isinstance(subject, dict) and subject.get('place'))]
     numbers = [int(number) for number in re.findall(r'<Subject (\d+)>', text)]
     if not numbers or any(number < 1 or number > len(handles) or not handles[number - 1] for number in numbers):
         return text
     body = DEFINITIONS.sub('', text).strip()
-    return re.sub(r'<Subject (\d+)>', lambda match: '@' + handles[int(match.group(1)) - 1], body or text)
+    words = re.sub(r'<Subject (\d+)>', lambda match: '@' + handles[int(match.group(1)) - 1], body or text)
+    # Their definitions went: without the names nothing says what their pictures are.
+    if not body or body == text.strip():
+        return words
+    return names_back(words, DEFINITIONS.match(text).group(), {number: (name, '@' + name) for number, name in enumerate(handles, 1) if name},
+                      {key: (name, '@' + name) for key, name in _places(rows).items()})
 
 
-def with_definitions(text, shown, sent):
+def with_definitions(text, shown, sent, subjects=None):
     """The rewrite as the engine reads it, word for word what the page sends for `shown` (restore_cast) in its box: the
-    people it names numbered in the order they appear, and their definitions, as `sent` has them, in front."""
-    front, body = WRITTEN.match(sent or ''), DEFINITIONS.sub('', text).strip()
+    people it names numbered in the order they appear, and their definitions, as `sent` has them, in front. The scenes and
+    props `shown` names (`subjects`: the entries with `place`) keep theirs too."""
+    front, body, about = WRITTEN.match(sent or ''), DEFINITIONS.sub('', text).strip(), DEFINITIONS.match(text)
     people = dict(PERSON.findall(front.group(1))) if front else {}
+    if shown == text or any(number not in people for number in re.findall(r'<Subject (\d+)>', body)):
+        return shown
+    places = _places(subjects)
+    # As the page writes them: those the words still name, scenes before props, each in the order they are first named.
+    found = {(line.group(1), int(line.group(3))): line for line in LINE.finditer(sent.partition('\n\n')[0])}
+    if about:
+        names = [row.get('handle') or row.get('name') for row in subjects or () if isinstance(row, dict) and not row.get('place')]
+        body = names_back(body, about.group(), {int(number): (names[int(number) - 1], '<Subject %s>' % number) for number in people if int(number) <= len(names) and names[int(number) - 1]},
+                          {key: (places.get(key) or line.group(2), line.group(2)) for key, line in found.items()})
     order = list(dict.fromkeys(re.findall(r'<Subject (\d+)>', body)))
-    if shown == text or not order or any(number not in people for number in order):
+    if not order:
         return shown
     said = ' '.join('<Subject %d> %s' % (place, people[number]) for place, number in enumerate(order, 1))
-    return 'subject_definitions: ' + said + '\n\n' + re.sub(
-        r'<Subject (\d+)>', lambda match: '<Subject %d>' % (order.index(match.group(1)) + 1), body)
+    from .agent.cast_mention import mention_ranges      # as the page finds them: the longest name at an @ is the one meant
+    first = {}
+    for start, _, name in mention_ranges(shown, [row.get('handle') for row in subjects or () if isinstance(row, dict) and row.get('handle')]):
+        first.setdefault(name, start)
+    named = sorted(((first[places[key]], line) for key, line in found.items() if places.get(key) in first),
+                   key=lambda pair: (pair[1].group(1) == 'prop', pair[0]))
+    body = re.sub(r'<Subject (\d+)>', lambda match: '<Subject %d>' % (order.index(match.group(1)) + 1), body)
+    return 'subject_definitions: ' + ' '.join([said] + [line.group() for _, line in named]) + '\n\n' + body
 
 
 def enhancement(row):
@@ -228,7 +313,7 @@ class QueuedRewrites:
             text = restore_cast(shown or status['text'], request.get('subjects'))
             inputs = row.prompt[node]['inputs']
             inputs.pop(ENHANCE_KEY, None)
-            inputs['text'] = status['text'] if shown else with_definitions(str(status['text']), text, inputs.get('text'))
+            inputs['text'] = status['text'] if shown else with_definitions(str(status['text']), text, inputs.get('text'), request.get('subjects'))
             self._versions(row, node, request, rewritten=text, report=status.get('rewrite_report_id'), skills=status.get('skills'),
                            model=status['text'] if shown else None)
             self._mark(row, 'rewritten', rewritten=text, **({'skills': status['skills']} if status.get('skills') else {}))

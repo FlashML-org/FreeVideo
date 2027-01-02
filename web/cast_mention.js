@@ -2,6 +2,7 @@
 // While editing, the text keeps the character's name ("@Su Wan"); the character's pictures are ordinary reference rows
 // of the media list that carry `cast: {id, name, description}`, and so is the voice clip of a card that has one. When a request is made the names become <Subject N>
 // and the subject definitions go in front, the same wording the Agent's drama planner writes (agent/drama.py).
+import {escape, loose, namedRanges, otherHandles} from './cast_names.js';
 import {MAX_LISTED, MAX_PICTURES_EACH, MAX_REFERENCES, MAX_VOICES} from './model_limits.js';
 export {MAX_PICTURES_EACH, MAX_REFERENCES, MAX_VOICES};
 // Which of a card's pictures stands for the person after the sheet; the others follow in the card's own order.
@@ -59,6 +60,8 @@ function pictureNumbers(rows) {
     return new Map(picked.map((index, at) => [index, at + 1]));
 }
 
+export {foldName, namedRanges, otherHandles} from './cast_names.js';
+
 // The characters present in the media list, in list order, with the rows that carry each one's pictures.
 export function castInRows(rows) {
     const people = new Map();
@@ -66,7 +69,7 @@ export function castInRows(rows) {
         if (!enabled(row) || !row.cast?.id || row.role !== 'reference' || !IMAGE.test(row.file || '')) return;
         const name = row.cast.name || '';
         // `handle` is what the text says after the @: the name, or "name (2)" when another present character has the same name.
-        const person = people.get(row.cast.id) || {id: row.cast.id, name, handle: row.cast.handle || name, description: row.cast.description || '', ...(typeof row.cast.heard === 'string' ? {heard: row.cast.heard} : {}), setting: row.cast.setting === true, prop: row.cast.prop === true, rows: []};
+        const person = people.get(row.cast.id) || {id: row.cast.id, name, handle: row.cast.handle || name, also: Array.isArray(row.cast.also) ? row.cast.also : [], description: row.cast.description || '', ...(typeof row.cast.heard === 'string' ? {heard: row.cast.heard} : {}), setting: row.cast.setting === true, prop: row.cast.prop === true, rows: []};
         person.rows.push(index); people.set(row.cast.id, person);
     });
     // A card's voice rides along as one more reference row; it belongs to a person whose pictures are present.
@@ -74,7 +77,9 @@ export function castInRows(rows) {
         const person = enabled(row) && row.role === 'reference' && row.cast?.id && AUDIO.test(row.file || '') ? people.get(row.cast.id) : null;
         if (person && !person.setting && !person.prop && person.voice === undefined) person.voice = index;
     });
-    return [...people.values()];
+    const all = [...people.values()], whose = otherHandles(all);
+    for (const person of all) person.also = person.also.filter(name => whose.get(name) === person.handle);
+    return all;
 }
 
 // Ids of the characters present in the media list and written in the text, in list order.
@@ -83,21 +88,33 @@ export function mentionedIds(text, rows) {
     return people.filter(person => handles.has(person.handle)).map(person => person.id);
 }
 
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Scripts written without spaces: a word may stand right beside another there.
+const RUNS_ON = '\\u0e00-\\u0eff\\u1000-\\u109f\\u1780-\\u17ff\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff';
+
 // Where `@name` of a present character stands in the text; longer names win. An @ after anything starts a mention (the
-// same rule as the @ list's, which opens after any character).
-export function mentionRanges(text, people) {
-    const names = [...new Set(people.map(person => person.handle ?? person.name).filter(Boolean))].sort((a, b) => b.length - a.length);
-    if (!names.length || !text.includes('@')) return [];
-    // A name written in Latin letters does not end in the middle of a longer word ("@Su Wanda" is not "@Su Wan").
-    const whole = name => escape(name) + (/[A-Za-z0-9_]$/.test(name) ? '(?![A-Za-z0-9_])' : '');
-    const pattern = new RegExp('@(' + names.map(whole).join('|') + ')', 'gu');
-    const ranges = [];
-    for (const match of text.matchAll(pattern)) {
-        ranges.push({start: match.index, end: match.index + 1 + match[1].length, name: match[1]});
-    }
-    return ranges;
+// same rule as the @ list's, which opens after any character). Small and capital letters are alike, unless two names differ in
+// nothing else; one written by another name of theirs is given by their handle.
+export const mentionRanges = (text, people) => namedRanges(text, people.map(person => person.handle ?? person.name), otherHandles(people));
+
+// The other names of a person that stand in the text as it is sent ("Annie, come here!"): the definitions say whose they are.
+export function stillCalled(text, person) {
+    const takenOut = name => {
+        const runs = new RegExp(`[${RUNS_ON}]`, 'u').test(name);
+        if (runs && [...name].length < 2) return false;         // one character may be any word
+        const edge = `(?![${RUNS_ON}])[\\p{L}\\p{N}_]`;
+        const before = new RegExp(`^[${RUNS_ON}]`, 'u').test(name) ? '' : `(?<!${edge})`, after = new RegExp(`[${RUNS_ON}]$`, 'u').test(name) ? '' : `(?!${edge})`;
+        const left = text.replace(new RegExp(before + loose(name) + after, 'gu'), '\0');
+        const found = left !== text;
+        text = left;
+        return found;
+    };
+    const also = person.also ?? [];
+    if (!also.length) return [];
+    if (person.name) takenOut(person.name);
+    const there = new Set([...also].sort((a, b) => b.length - a.length).filter(name => name && takenOut(name)));
+    return also.filter(name => there.has(name));
 }
+const calledToo = (name, also) => (also.length ? `${name} (also called ${also.join(', ')})` : name);
 
 // The prompt a request carries. Characters mentioned in the text are numbered in order of first mention; one whose
 // pictures are gone is written as a plain name. `active: false` leaves every name plain too. First and last frames do
@@ -135,12 +152,12 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
     const places = placed.map(place => {
         const number = place.rows.map(index => numbers.get(index)).filter(Boolean)[0];
         const description = oneLine(place.description);
-        return `setting: ${place.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the place.`;
+        return `setting: ${calledToo(place.name, stillCalled(result, place))}${description ? ': ' + description : ''}. <Picture ${number}> shows the place.`;
     });
     const objects = placedProps.map(thing => {
         const number = thing.rows.map(index => numbers.get(index)).filter(Boolean)[0];
         const description = oneLine(thing.description);
-        return `prop: ${thing.name}${description ? ': ' + description : ''}. <Picture ${number}> shows the object.`;
+        return `prop: ${calledToo(thing.name, stillCalled(result, thing))}${description ? ': ' + description : ''}. <Picture ${number}> shows the object.`;
     });
     if (!order.length && !places.length && !objects.length) return {text: result, subjects: []};
     // A continued part takes pictures only (continuation.continued_assets), so its people carry no voice, as in the Agent.
@@ -155,21 +172,79 @@ export function expandCast(text, rows, {active = true, continued = false} = {}) 
         const audio = sounds.get(person.voice) ?? null;
         return {name: person.name, handle: person.handle ?? person.name, description: audio ? person.heard ?? person.description : person.description, pictures: ranges, audio};
     });
-    const definitions = [...(subjects.length ? [subjectDefinitions(subjects)] : []), ...places, ...objects].join(' ');
-    return {text: definitions + '\n\n' + result, subjects};
+    const defined = subjects.map((subject, index) => ({...subject, name: calledToo(subject.name, stillCalled(result, order[index]))}));
+    const definitions = [...(subjects.length ? [subjectDefinitions(defined)] : []), ...places, ...objects].join(' ');
+    // Whose each setting: and prop: line is, told by its kind and picture: what restoreCast needs to write those names back.
+    const things = [['setting', placed], ['prop', placedProps]].flatMap(([kind, found]) => found.map(thing => (
+        {handle: thing.handle ?? thing.name, place: kind, picture: thing.rows.map(index => numbers.get(index)).filter(Boolean)[0]})));
+    return {text: definitions + '\n\n' + result, subjects, ...(things.length ? {places: things} : {})};
+}
+
+const OPENS = new Set('A An The In At On By To From Near Inside Outside Behind Beside Around Across Through Along Under Over And But As When While Then With'.split(' '));
+// Spoken lines and what stands in quotes: a name there is said, or written on something, and stays as it is.
+const KEPT = '<d>[\\s\\S]*?</d>|\u201c[^\u201d\\n]*\u201d|"[^"\\n]*"|「[^」\\n]*」|『[^』\\n]*』|《[^》\\n]*》';
+const RETAINED = /^retention_analysis:[^\n]*(?:\n(?![a-z_]+:)[^\n]+)*/m;
+const OTHER_LETTERS = /[\u0370-\u1fff\u2e80-\ud7ff\uf900-\ufaff]/;    // not written in Latin letters
+const DEFINITIONS = /^\s*subject_definitions:(?:[\s\S]*?\n\s*\n(?=[a-z_]+:)|[\s\S]*?\n\s*\n|[\s\S]*$)/;
+
+// `words` with what the rewrite calls each of those it was told of as its "@handle". `people`: [handle of <Subject 1>, …], `places`:
+// entries of expandCast's places. Which is which is told by the number, or the kind and the picture, its definition (in `about`)
+// gives, never by the order: one left out or put first would take another's name. One the words do not name at all is put into what
+// stays as it was: its definition and its picture go with the name.
+// The twin of queued_rewrite.names_back (tests/fixtures/rewrite_places.json).
+function namesBack(words, about, people, places) {
+    const known = new Map(places.map(entry => [`${entry.place} ${entry.picture}`, entry.handle]));
+    const called = new Map(), call = (written, handle) => { if (written) called.set(written, (called.get(written) ?? new Set()).add(handle)); };
+    for (const part of about.split(/(?<!\S)(?=(?:setting|prop): |<Subject \d+> is )/)) {
+        const thing = part.match(/^(setting|prop): ([^:.<\n]+?)(?= \(also called |[:.<\n]|$)/);
+        const pictures = new Set([...part.matchAll(/<Picture (\d+)>/g)].map(match => Number(match[1])));
+        const handle = thing && pictures.size === 1 ? known.get(`${thing[1]} ${[...pictures][0]}`) : undefined;
+        if (handle) call(thing[2].trim(), handle);
+        // A person's line where the rewrite wrote their name its own way ("Chen Yi" for 陈姨).
+        const person = part.match(/^<Subject (\d+)> is ([A-Z][\p{L}\p{N}_\u2019'-]*(?: [A-Z][\p{L}\p{N}_\u2019'-]*){0,3})(?= \(also called |: |\. |\.$)/u);
+        const own = person && people[Number(person[1]) - 1];
+        if (own && OTHER_LETTERS.test(own)) call(person[2], own);
+    }
+    const everyone = [...people.filter(Boolean), ...places.map(entry => entry.handle)];
+    for (const handle of everyone) if (OTHER_LETTERS.test(handle)) call(handle, handle);
+    const names = [...called.keys()].filter(name => called.get(name).size === 1).sort((a, b) => b.length - a.length);
+    const whole = name => OTHER_LETTERS.test(name) ? escape(name) : `(?<![\\p{L}\\p{N}_])${escape(name)}(?![\\p{L}\\p{N}_])`;
+    if (names.length) words = words.replace(new RegExp(`${KEPT}|(?<!@)(?:${names.map(whole).join('|')})`, 'gu'), (found, at) => {
+        if (!names.includes(found)) return found;       // what is kept
+        const before = words.slice(0, at), after = words.slice(at + found.length);
+        // One letter alone is a name only where it stands by itself: 雨 is not the one in 暴雨.
+        if (OTHER_LETTERS.test(found)) return found.length === 1 && (OTHER_LETTERS.test(before.slice(-1)) || OTHER_LETTERS.test(after.slice(0, 1))) ? found : '@' + [...called.get(found)][0];
+        // "Park" is not the one in "Park Street" or "Hyde Park".
+        const word = before.match(/([A-Z][\p{L}\p{N}_]*) $/u);
+        return /^ [A-Z]/.test(after) || (word && !OPENS.has(word[1])) ? found : '@' + [...called.get(found)][0];
+    });
+    let rest = words;
+    const there = new Set([...everyone].sort((a, b) => b.length - a.length).filter(handle => {      // a name that only begins another is not named by it
+        const without = rest.replace(new RegExp(`@${escape(handle)}(?!(?<=[A-Za-z0-9_])[\\p{L}\\p{N}_])`, 'gu'), ' '), found = without !== rest;
+        rest = without; return found;
+    }));
+    const left = everyone.filter(handle => !there.has(handle)), kept = left.length ? words.match(RETAINED) : null;
+    if (!kept) return words;
+    const line = kept[0].trimEnd();
+    return words.slice(0, kept.index) + line + (/[.。]$/.test(line) ? '' : '.') + left.map(handle => ` @${handle}: fully_preserved.`).join('') + words.slice(kept.index + kept[0].length);
 }
 
 // The rewrite of an expanded prompt, written back with the names the box had: <Subject N> becomes "@handle" of the
 // subject expandCast gave that number, and the subject definitions the rewrite opens with are left out, since
 // expandCast writes them again from the cards (their picture numbers follow the media list as it is then). A rewrite
-// with a number that stands for no one is kept as it came.
+// with a number that stands for no one is kept as it came. A scene or a prop is defined there too: an entry with
+// `place` is one (expandCast's places), and whatever name the rewrite gave it (often a translation) becomes its
+// "@handle" again. Without that nothing would say what its picture is.
 export function restoreCast(text, subjects) {
     text = String(text ?? '');
-    const handles = (Array.isArray(subjects) ? subjects : []).map(subject => subject.handle ?? subject.name);
+    const list = Array.isArray(subjects) ? subjects : [];
+    const handles = list.filter(subject => !subject.place).map(subject => subject.handle ?? subject.name);
     const numbers = [...text.matchAll(/<Subject (\d+)>/g)].map(match => Number(match[1]));
     if (!numbers.length || numbers.some(number => !handles[number - 1])) return text;
-    const body = text.replace(/^\s*subject_definitions:(?:[\s\S]*?\n\s*\n(?=[a-z_]+:)|[\s\S]*?\n\s*\n|[\s\S]*$)/, '').trim();
-    return (body || text).replace(/<Subject (\d+)>/g, (_, number) => '@' + handles[number - 1]);
+    const body = text.replace(DEFINITIONS, '').trim();
+    const words = (body || text).replace(/<Subject (\d+)>/g, (_, number) => '@' + handles[number - 1]);
+    if (!body || body === text.trim()) return words;
+    return namesBack(words, text.match(DEFINITIONS)[0], handles, list.filter(subject => subject.place));
 }
 
 // The pictures of a card to put in the media list, as the Agent carries them (agent/drama.py person_pictures): the sheet of
@@ -256,7 +331,7 @@ export function withCharacter(rows, card, typed = '') {
     const list = Array.isArray(rows) ? rows.map(row => ({...row})) : [];
     if (castInRows(list).some(person => person.id === card.id)) return list;
     const handle = typed || mentionHandle(list, card);
-    const cast = {id: card.id, name: card.name, ...cardWords(card), ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), ...(handle === card.name ? {} : {handle})};
+    const cast = {id: card.id, name: card.name, ...(card.also?.length ? {also: card.also} : {}), ...cardWords(card), ...(card.kind === 'setting' ? {setting: true} : card.kind === 'prop' ? {prop: true} : {}), ...(handle === card.name ? {} : {handle})};
     const clip = voiceClip(card), heard = cardVoices(list) < MAX_VOICES;
     const pictures = cardPictures(card).slice(0, card.kind === 'prop' ? 1 : undefined).map(file => ({file, role: 'reference', enabled: true, cast}));
     const voice = pictures.length && clip ? [{file: clip, role: 'reference', enabled: heard, cast}] : [];

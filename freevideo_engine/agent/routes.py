@@ -57,6 +57,8 @@ SAID_ON_EDIT = ' It is about the timeline the user has open: GET /freevideo/agen
 # Seconds without a call after which an agent has left, by its last call, and once words of the user lie there that it has
 # not had. It says what it is about to do and then thinks: real ones made no call for up to 163 s after such words.
 AWAY, UNHEARD = dict(wait=60., hello=60., word=300.), dict(wait=15., hello=60., word=180.)
+# The assistant on the page is the one named there for this long after its last call, whoever else calls.
+TALKS_SECONDS = 600
 WAIT_PART, WAIT_GAP = re.compile(r'([0-9a-f]{16}) (\d{1,6}\.\d\d)'), 1.     # one request of a longer wait; seconds until its next
 KEEP_WAITING = ('Nothing new yet. The user is still in FreeVideo and may speak at any moment: call this wait '
                 'again now. An empty wait never ends the conversation; do not end your turn or write a summary. '
@@ -637,6 +639,9 @@ def register():
         startup_failed = True
     else:
         server._freevideo_agent = jobs
+        people = getattr(server, '_freevideo_canvas_script', None)
+        if people is not None:
+            jobs.cast.on_named = people.library_changing
         server._freevideo_agent_sessions = sessions
         from .asked_files import Asked
         asked_files = Asked(sessions)
@@ -710,7 +715,7 @@ def register():
             logging.getLogger(__name__).warning('[FreeVideo] Agent connection address refused: %s%s (opened by %s)',
                                                 code, ' ' + reason if reason else '', kind)
     # The conversation in the Autopilot view: the page and the connected agent talk in the agent's latest session.
-    chat = dict(client=None, waiting=0, folds={}, told={}, waits={}, given={}, acts={},
+    chat = dict(client=None, waiting=0, folds={}, told={}, waits={}, given={}, acts={}, names={}, heard={},
                 listeners=set())        # who has waited for the user's words since FreeVideo started
     chat_writes = asyncio.Lock()
     server._freevideo_agent_connection = connection
@@ -863,6 +868,7 @@ def register():
                     connection['client'] = connection['client'] or access.client_name(request, 'HTTP client')
                     connection['via'] = connection['via'] or 'http'
                     request['agent_client'] = access.client_name(request, 'HTTP client')
+                    chat['heard'][request['agent_client']] = time.time()
                 if definition.get('path'):
                     contract.validate(definition['path'], dict(request.match_info))
                 for key in request.query:
@@ -1475,10 +1481,19 @@ def register():
         return dict(connected=connected, reason=reason,
                     quiet_s=int(now - seen) if reason == 'quiet' and now >= seen else None)
 
+    def talks_as(now):
+        """The assistant whose conversation the page shows, by the name it said hello with, also when another one's tools were
+        started since; that other one once the first has long been silent."""
+        from .mcp import UNNAMED
+        heard, who = dict(chat['heard']), chat['client']
+        if heard and now - heard.get(who, 0) >= TALKS_SECONDS:
+            who = max(heard, key=heard.get)
+        return chat['names'].get(who) or (connection['client'] if who in (None, UNNAMED, 'HTTP client') else who)
+
     def agent_state():
         now = time.time()
         state = link_state(now)
-        name = (connection['client'] or '').strip()
+        name = (talks_as(now) or '').strip()
         # Programs report their own identifiers; the page shows the name a person knows.
         shown = ('Claude Code' if name.lower() in ('claude-code', 'claude code', 'claude') else
                  'Codex' if name.lower().startswith('codex') else name or None)
@@ -2381,6 +2396,7 @@ def register():
     async def hello(request):
         value = await body(request)
         connection.update(connected=True, client=value['client'], via=value['via'], last_seen_at=time.time(), rest='hello')
+        chat['names'][request['agent_client']] = value['client']
         chat['told'].pop(request['agent_client'], None)   # a newly connected agent has heard from no conversation yet
         unfinished = await asyncio.to_thread(jobs.productions.list, status='active', limit=5)
         return reply(dict({key: connection[key] for key in ('connected', 'client', 'via', 'last_seen_at')}, unfinished=unfinished,
@@ -3397,7 +3413,7 @@ def register():
             def act(work, *args, **named):
                 if local:
                     allowed_to_speak(request)       # an assistant reads the cards
-                return work(*args, **named, **({'device': True} if operation in ('create', 'update') and (
+                return work(*args, **named, **({'device': True} if operation in ('create', 'update', 'duplicate') and (
                     local and from_device(request) or canvas_origin.wrote()) else {}))
             ref = value.pop('ref', None)
             key = request.headers.get('Idempotency-Key')
@@ -3416,12 +3432,39 @@ def register():
             # HTTP callers never name local paths; only in-process callers may pass local=True.
             options = dict(local=False) if operation == 'update' else {}
             return reply(await asyncio.to_thread(act, getattr(cast, operation), identity, value, by=by, ref=ref,
-                                                 revision=revision, client=client, **options), 201 if operation == 'generate' else 200)
+                                                 revision=revision, client=client, **options), 201 if operation in ('generate', 'duplicate') else 200)
         return guarded(handler)
+
+    def cast_page(operation):
+        """Deleting several and Recently deleted, for the person at the page: no assistant has these."""
+        async def handler(request):
+            value = await body(request)
+            if request.headers.get('Authorization') or request.headers.get('X-FreeVideo-Agent'):
+                raise JobError('not_allowed', 'Only the person at the page does this.')
+            return reply(await asyncio.to_thread(getattr(jobs.cast, operation), value['ids']))
+        return guarded(handler)
+
+    for suffix, operation in (('/delete', 'delete_several'), ('/restore', 'restore'), ('/purge', 'purge')):
+        routes.post('/freevideo/agent/cast' + suffix)(cast_page(operation))
+
+    @routes.get('/freevideo/agent/cast/deleted')        # before /cast/{id}
+    @guarded
+    async def deleted_cards(request):
+        return reply(await asyncio.to_thread(jobs.cast.deleted_cards))
+
+    @routes.get('/freevideo/agent/cast/deleted/picture')
+    @guarded
+    async def deleted_card_picture(request):
+        try:
+            data = await asyncio.to_thread(jobs.cast.deleted_picture, request[query_key]['id'])
+        except (OSError, ValueError):
+            return problem('not_found', 'The picture is unavailable.', 404)
+        return web.Response(body=data, content_type='image/webp', headers={'Cache-Control': 'private, no-store'})
 
     for operation, (method, suffix, _) in contract.CAST_OPERATIONS.items():
         getattr(routes, method.lower())(PREFIX + suffix)(cast_handler(operation))
         getattr(routes, method.lower())('/freevideo/agent' + suffix)(cast_handler(operation, local=True))
+    routes.post('/freevideo/agent/cast/{id}/duplicate')(cast_handler('duplicate', local=True))       # the page's own key
 
     def project_view(value):
         from urllib.parse import urlencode, urlsplit, parse_qs
