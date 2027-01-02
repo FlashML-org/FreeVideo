@@ -2156,7 +2156,8 @@ jobs:
           python -B .github/checks/mac_back_check.py "$CASE" "$RUNNER_TEMP/walk" "${folders[@]}" "$RUNNER_TEMP/rel/new"
   macos-first-press:
     # One press on a new installation: components, model, one video. The real page service and page; the two installers are stood in for.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' macos-first-press ')
+    # This one and 25 others that need no package also run in the pull request of a release, before it is merged.
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' macos-first-press ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     runs-on: macos-15
     timeout-minutes: 25
@@ -2201,7 +2202,7 @@ jobs:
           retention-days: 1
   windows-silent-start:
     # A page service that is alive, writes nothing and never listens: held by another program, or standing still. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-silent-start ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-silent-start ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # First of all, and after nothing: it needs the source only, and says in minutes whether this start may go out.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -2245,7 +2246,7 @@ jobs:
           exit $LASTEXITCODE
   windows-start-program:
     # The small program for FreeVideo's icon. A job of its own: the compiler it brings has no place where launchers are signed.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-start-program ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-start-program ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     runs-on: windows-2025
     timeout-minutes: 20
@@ -2305,7 +2306,7 @@ jobs:
     # a page that cannot follow its scene ("FreeVideo already tried once more") stops the stage, so stage-sums is never
     # written. The hosted runner has no GPU and no models, so the launcher's full installation is not part of it: only
     # the page and its routes, which a white model needs, run here.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-whitebox ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-whitebox ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # Uses nothing the Windows build makes, so it runs beside it; stage-sums waits for both.
     needs: [installation]
     runs-on: windows-2025
@@ -2424,7 +2425,7 @@ jobs:
     # up at its limit, and does not put an older engine back. The launcher's own runner, the setup command and its file
     # locks are the real ones; the plan and the work after the locks are replaced (no GPU here). stage-sums does not
     # wait for it, but a stage with a red job cannot be promoted; after a chance failure, run only this job again.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-two-installs ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-two-installs ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     runs-on: windows-2025
     timeout-minutes: 10
@@ -2607,7 +2608,7 @@ jobs:
   windows-packages:
     # A stage run's check on Windows: setup's own uv takes the package this release ships already built and builds nothing.
     # Without a graphics card or models; a few small packages are downloaded.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-packages ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-packages ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: installation
     runs-on: windows-2025
     timeout-minutes: 20
@@ -2635,7 +2636,7 @@ jobs:
   windows-video-join:
     # A stage run's check on Windows: videos of other shapes join into one, with the versions setup installs there. Its
     # result is read before the release is promoted; it does not stop the stage.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-video-join ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-video-join ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: installation
     runs-on: windows-2025
     timeout-minutes: 10
@@ -2804,7 +2805,7 @@ jobs:
   windows-own-cache:
     # A stage run's check on Windows: another program's compiler settings on this account do not reach FreeVideo, and its
     # folder of compiled kernels can be renewed under a long path. No graphics card. It does not stop the stage.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-own-cache ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-own-cache ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: installation
     runs-on: windows-2025
     timeout-minutes: 15
@@ -3010,7 +3011,7 @@ jobs:
   windows-launcher-two:
     # A stage run's check on Windows: pressing Launch again keeps a running FreeVideo open with its Stop key, and the files folder
     # the launcher recorded stays the one in use. Its result is read before the release is promoted.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-launcher-two ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-launcher-two ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: installation
     runs-on: windows-2025
     timeout-minutes: 15
@@ -3214,7 +3215,7 @@ jobs:
   windows-one-service:
     # A stage run's check on Windows: one installation has one page service, and another one is closed only when it has
     # nothing to do. Its result is read before the release is promoted.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-one-service ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-one-service ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: installation
     runs-on: windows-2025
     timeout-minutes: 25
@@ -3952,7 +3953,7 @@ jobs:
   windows-performance-slider:
     # A stage run's check on Windows: a video keeps one CPU thread count, and the process priority follows the Performance
     # slider. No graphics card. Its result is read before the release is promoted; it does not stop the stage.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-performance-slider ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-performance-slider ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: installation
     runs-on: windows-2025
     timeout-minutes: 15
@@ -4065,7 +4066,7 @@ jobs:
   windows-retained-attempt:
     # A stage run's check on Windows: a video tried again goes on while the stopped attempt's log is still open in another process.
     # No graphics card. Its result is read before the release is promoted.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-retained-attempt ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-retained-attempt ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: installation
     runs-on: windows-2025
     timeout-minutes: 15
@@ -5637,7 +5638,7 @@ jobs:
           retention-days: 1
   windows-no-window:
     # The first installation and the model download: no window of their own, and they go on when the one that asked is closed. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-no-window ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-no-window ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -5681,7 +5682,7 @@ jobs:
           exit $LASTEXITCODE
   windows-many-records:
     # How long a start takes to read many earlier task records, here and in the last release. Red: the notes do not say that it starts faster. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-many-records ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-many-records ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -5718,7 +5719,7 @@ jobs:
           exit $LASTEXITCODE
   windows-update-held:
     # An update writes down which version is installed, and another program holds that file. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-update-held ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-update-held ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -5755,7 +5756,7 @@ jobs:
           exit $LASTEXITCODE
   windows-lan-example:
     # The line to copy for programs on the network, in Command Prompt. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-lan-example ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-lan-example ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: windows-2025
     timeout-minutes: 15
@@ -5792,7 +5793,7 @@ jobs:
           exit $LASTEXITCODE
   windows-bad-certificate:
     # One certificate of this Windows account cannot be read: the page opens all the same, and certificates are still checked. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-bad-certificate ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-bad-certificate ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -5914,7 +5915,7 @@ jobs:
           retention-days: 1
   windows-page-packages:
     # The packages the page runs with, of an earlier release, are brought up to date by this source. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-page-packages ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-page-packages ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: windows-2025
     timeout-minutes: 30
@@ -5956,7 +5957,7 @@ jobs:
           exit $LASTEXITCODE
   windows-lost-python:
     # The Python behind the page's own environment is gone: this version opens all the same, the release before does not. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-lost-python ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-lost-python ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: windows-2025
     timeout-minutes: 30
@@ -5998,7 +5999,7 @@ jobs:
           exit $LASTEXITCODE
   macos-page-packages:
     # The same on a Mac. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' macos-page-packages ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' macos-page-packages ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: macos-15
     timeout-minutes: 30
@@ -6146,7 +6147,7 @@ jobs:
           retention-days: 1
   macos-real-update:
     # The release before the last updates by itself to the last one, from the real addresses. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage
+    if: github.event_name == 'workflow_dispatch' && inputs.stage || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     runs-on: macos-15
     timeout-minutes: 40
@@ -7461,7 +7462,7 @@ jobs:
           retention-days: 1
   windows-error-line:
     # A setup that can not start names the script and the line the error came from. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-error-line ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-error-line ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     runs-on: windows-2025
     timeout-minutes: 25
@@ -8195,7 +8196,7 @@ jobs:
           retention-days: 1
   windows-ps-parse:
     # Every PowerShell script of the source is read by both PowerShells. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-ps-parse ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-ps-parse ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     runs-on: windows-2025
     timeout-minutes: 10
@@ -8294,7 +8295,7 @@ jobs:
           retention-days: 1
   windows-diffusers-held:
     # Model support is installed while another program keeps a folder of a package build from being deleted; nothing is built, and it succeeds. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-diffusers-held ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-diffusers-held ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     # After nothing: it needs the source only.
     runs-on: ${{ matrix.case == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 20
@@ -8462,7 +8463,7 @@ jobs:
           retention-days: 1
   windows-launcher-end:
     # The launcher of this source is closed in each of the four ways it ends, ten times each: every exit code must be 0. Its log is read before the release: anything but VERDICT: PASS is red.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-launcher-end ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-launcher-end ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     strategy:
       fail-fast: false
@@ -8503,7 +8504,7 @@ jobs:
           exit $LASTEXITCODE
   windows-first-press:
     # One press on a new installation: components, model, one video. The real page service and page; the two installers are stood in for.
-    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-first-press ')
+    if: github.event_name == 'workflow_dispatch' && inputs.stage && !contains(format(' {0} ', inputs.carried), ' windows-first-press ') || github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && !contains(github.head_ref, '-') && github.event.pull_request.head.repo.full_name == github.repository
     needs: [installation]
     runs-on: windows-2025
     timeout-minutes: 25

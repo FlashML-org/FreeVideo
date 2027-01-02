@@ -1,1 +1,0 @@
-export{el as cleanMemory}from"./creation-2AyqQjqr.js";

@@ -32,7 +32,7 @@ AWAY_SECONDS, CASES = 40, ('broken', 'silent')
 STEP = r'''
 elif step == 'cut':
     click(next(one.objectName() for one in every() if one.objectName().startswith('accelTab_sampler')))
-    click('accelPiece_' + FASTEST)
+    piece(FASTEST)
     until(lambda: FASTEST in state()['layers'], 'the piece on the stack'); click('accelGo')
     until(lambda: state()['apply'] == 'downloading', 'the download')
     until(lambda: (engine / 'half').exists(), 'half of it', 60)

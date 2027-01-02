@@ -1,0 +1,1 @@
+export{Zd as freeSpot}from"./opening-BSoAKmYN.js";
