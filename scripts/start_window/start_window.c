@@ -461,7 +461,7 @@ static void place_keys(void)
     HDC screen = GetDC(my.window);
     HGDIOBJ before = SelectObject(screen, my.font);
     for (i = KEYS - 1; i >= 0; i--) {
-        int show = ids[i] == KEY_RETRY ? my.cause != OTHER && my.cause != ALONE : ids[i] == KEY_REPORT ? my.cause == OTHER || my.cause == ALONE : ids[i] == KEY_EXPORT ? my.file[0] != 0 : 1;
+        int show = ids[i] == KEY_RETRY ? my.cause != OTHER && my.cause != ALONE : ids[i] == KEY_REPORT ? my.cause == OTHER || my.cause == ALONE : ids[i] == KEY_EXPORT ? my.file[0] != 0 && my.cause != ALONE : 1;
         SIZE size;
         if (!my.keys[i]) my.keys[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, my.window, (HMENU)(INT_PTR)ids[i], NULL, NULL);
         SetWindowTextW(my.keys[i], word(texts[i]));

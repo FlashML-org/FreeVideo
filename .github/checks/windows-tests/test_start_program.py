@@ -828,6 +828,7 @@ class Source(unittest.TestCase):
         self.assertIn('ids[i] == KEY_RETRY ? my.cause != OTHER && my.cause != ALONE', window)          # trying again changes nothing
         self.assertIn('word(my.cause == ALONE ? DOWNLOAD : NOT_OPENED)', window)        # it is no failure
         self.assertIn('my.cause == ALONE ? RELEASES', window)
+        self.assertIn('ids[i] == KEY_EXPORT ? my.file[0] != 0 && my.cause != ALONE', window)         # and there is nothing to report
 
     def test_how_it_was_begun_itself_is_not_handed_on(self):
         """What Windows says of a process that has named itself for the taskbar, its small window does, breaks the next one that names itself."""
