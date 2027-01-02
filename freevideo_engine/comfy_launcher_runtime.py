@@ -36,8 +36,8 @@ from .long_paths import io_path, resolved, plain, plain_error, plain_errors
 from .app_entry import base_url, page_url
 from .portable import follow_list
 from .bootstrap import INSTALL_WAIT
-from . import engine_binding, engine_install, installed_files, kept_records, package_updates, page_environment, processes, lan_password
-from . import start_steps, uv_restore
+from . import engine_binding, engine_bytecode, engine_install, installed_files, kept_records, package_updates, page_environment, processes, lan_password
+from . import source_bytecode, start_steps, uv_restore
 
 PROTOCOL = 1
 TEMPLATE = 'FreeVideo-All-in-One.json'
@@ -1600,6 +1600,10 @@ class Controller:
         validator = Setup(self.source, folders, SetupRunner)
         validator.validate_root(str(engine))
         source = self._own_source(engine)
+        if values.get('repair'):
+            # Before the check of the installation, which runs this source: a damaged compiled module would end it too.
+            source_bytecode.remove(source)
+            engine_bytecode.remove(engine)      # and one of a library a video
         self.setup = Setup(source, folders, SetupRunner)
         from .hf_auth import validate
         self.setup.runner.token = validate(values.get('token', ''))
@@ -1725,6 +1729,8 @@ class Controller:
         selected['python'] = kept_python(selected['root'], selected['engine'], selected.get('python'), machine)
         shield_engine(selected['engine'])
         installed_files.record(selected['root'], selected['source'], selected['engine'])
+        source_bytecode.compile_now(selected['source'], page_environment.python(selected['engine'], borrowed=True) or selected['python'],
+                                    cancelled=self.cancelled.is_set)
         selected['ready'] = True
         self.selection = selected
         self.state = dict(self.state, selection=dict(selected))
@@ -2113,10 +2119,17 @@ class Controller:
             return 'left'
         return 'closed'
 
-    def _connect_pages(self, moved=False, again=False):
+    def _without_bytecode(self, source):
+        """Whether to start once more after a start that ended before it answered: its source's compiled modules are gone
+        now, one of which may have been damaged, and the source is whole. A damaged source has its own way (BrokenCodeExit)."""
+        from .desktop_runtime import source_damaged
+        return source_bytecode.remove(source) > 0 and not source_damaged(source, self.source)
+
+    def _connect_pages(self, moved=False, again=False, recompiled=False):
         """Open FreeVideo's own page service on the selected installation, or join the one already open on it.
         `moved`: this start already took another port because something else answered at the first one.
-        `again`: the process of the start before stood still and was ended; there is no third."""
+        `again`: the process of the start before stood still and was ended; there is no third.
+        `recompiled`: this start already follows one that ended, without its compiled modules (_without_bytecode)."""
         self.state = {key: value for key, value in self.state.items() if key not in ('moved_from', 'engine_exit')}
         if not self.selection or not (self.selection['ready'] or self.selection.get('page_only')):
             raise ValueError('Choose a completed installation first')
@@ -2159,7 +2172,7 @@ class Controller:
             self.stop_owned_server()
             info = dict(status='offline')
             matched = False
-        stopped_own = False
+        stopped_own = recompiled
         if not matched and not self.owns_server():
             found = self._other_service(selected, url)
             if found == 'left':
@@ -2352,6 +2365,10 @@ class Controller:
                         self.stop_owned_server(grace=3)
                 raise StartStopped('FreeVideo startup cancelled')
             if server.poll() is not None:
+                if server.returncode != 0 and not answered and not recompiled and self._without_bytecode(selected['source']):
+                    logging.getLogger(__name__).warning('[FreeVideo] The page ended before it opened (exit code %s); starting '
+                                                        'once more without its compiled modules.', server.returncode)
+                    return self._connect_pages(moved=moved, again=again, recompiled=True)
                 from .failure_details import startup_failure
                 from . import crash_event
                 crash = None
@@ -2393,7 +2410,7 @@ class Controller:
                 logging.getLogger(__name__).warning('[FreeVideo] %s (%s); starting on the next free port.',
                                                     'The page address could not be reached' if cannot_reach(info) else
                                                     'Another program answered at the page address', check)
-                return self._connect_pages(moved=True, again=again)
+                return self._connect_pages(moved=True, again=again, recompiled=recompiled)
             if not wrong_answer(info, token) and matches_server(info, selected['root'], selected['engine'], selected['source']):
                 self.stage('open', done=1, label='Ready')
                 self.state = dict(self.state, status='open', url=page_url(url))
@@ -2408,7 +2425,7 @@ class Controller:
                     if self.server is server:
                         self.stop_owned_server(grace=3)
                 logging.getLogger(__name__).warning('[FreeVideo] The new process stands still; starting once more.')
-                return self._connect_pages(moved=moved, again=True)
+                return self._connect_pages(moved=moved, again=True, recompiled=recompiled)
             if now - waiting_since >= START_WAIT_SECONDS:
                 # One that answers, and not as this start, is loaded: waiting longer changes nothing.
                 works = not answered and working.look(now)

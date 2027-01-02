@@ -3374,6 +3374,30 @@ class Installer:
     def prepare_tools(self):
         return prepare_uv(self.system, self.root, self.versions['uv'], self.network, self.env, self.fetch)
 
+    compiling = None        # the process that compiles the libraries, or False where it could not be started
+
+    def compile_libraries(self):
+        """Compile every library once beside the rest of the installation (engine_bytecode); what it leaves is done by the page."""
+        from .processes import popen
+        from .source_bytecode import NOW_PROCESSES, SILENT
+        try:
+            self.compiling = popen([str(self.pythons['engine']), '-B', '-m', 'freevideo_engine.engine_bytecode', str(self.root),
+                                    str(max(1, min(NOW_PROCESSES, (os.cpu_count() or 1) // 2)))], env=self.env, **SILENT)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            self.compiling = False
+
+    def stop_compiling(self, wait=0.):
+        """Give it `wait` seconds more, then end it: the page does the rest."""
+        from .processes import stop
+        running, until = self.compiling, time.monotonic() + wait
+        while running and running.poll() is None and time.monotonic() < until and not self.cancel.wait(.1):
+            pass
+        if running and running.poll() is None:
+            try:
+                stop(running, grace=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
     def execute(self):
         if self.int8_check_first:
             prepare_end(self.ui)  # The GPU precheck is already execution work.
@@ -3410,6 +3434,8 @@ class Installer:
                 save(self.run_dir / 'status.json', self.state)
                 if status in ('complete', 'skipped'):
                     weighted['finished'].add(name)
+            if self.compiling is None and set(tasks) - weighted['finished'] <= {'models', 'sage', 'package-cache'}:
+                self.compile_libraries()        # while the model is still coming, so that nobody waits for it
             publish()
         def model_bytes(groups):
             weighted['fetched'] = sum(min(group.get('download_bytes') or 0, group.get('downloaded_bytes') or 0)
@@ -3452,6 +3478,7 @@ class Installer:
             lora = (catalog().get('default') or {}).get('lora')
             self.command('acceleration', [python, '-m', 'freevideo_engine.beside_install', '--root', self.root, beside, *([lora, '--or-earlier'] if lora else [])])
         self.ui.phase('Finish setup', total - 1, total)
+        self.stop_compiling(wait=30)
         configuration = self.machine_configuration(python, encoder_python, comfy, prepared)
         # Commit readiness only after all steps pass. Failed/rerun setup files
         # remain available, and no model/output cleanup runs automatically.
@@ -3841,6 +3868,7 @@ def run_main(argv, shown, waited=None, rounds=0):
             ui.phase('Setup interrupted' if isinstance(error, KeyboardInterrupt) else 'Setup failed', ui.done, ui.total)
     finally:
         try:
+            installer.stop_compiling()
             installer.monitor_stop.set()
             if installer.monitor_thread:
                 installer.monitor_thread.join(timeout=5)

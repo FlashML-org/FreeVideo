@@ -1,0 +1,71 @@
+name: compiled-once
+
+# No process compiles again what an installation compiled once, on a real Windows with its protection on. Beside it, the Mac text encoder's buffers.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/compiled-once.yml
+      - .github/checks/compiled_once.py
+      - .github/checks/mac_encoder_bits.py
+      - freevideo_engine/engine_bytecode.py
+      - freevideo_engine/source_bytecode.py
+      - freevideo_engine/macos_encoder*.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compiled-once-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      CUDA_VISIBLE_DEVICES: ''
+      FREEVIDEO_PAGE_ENVIRONMENT: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The page's packages and uv
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install uv -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: Its own cases
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_engine_bytecode test_source_bytecode.CompileTests test_source_bytecode.NowTests
+          exit $LASTEXITCODE
+      - name: What each process compiles itself, before and after
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          python -B .github/checks/compiled_once.py $env:RUNNER_TEMP/once (Get-Command uv).Source
+          exit $LASTEXITCODE
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install torch==2.13.0 safetensors==0.8.0 numpy==2.5.2 transformers==5.15.0 psutil==7.2.2
+      - name: The Mac text encoder's cases
+        timeout-minutes: 10
+        run: python -B .github/checks/named_tests.py "$GITHUB_WORKSPACE" .github/checks/mac-tests test_macos_encoder test_macos_encoder_linear test_macos_encoder_attention
+      - name: The same numbers however its buffers are given back
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH="$GITHUB_WORKSPACE" python -B .github/checks/mac_encoder_bits.py
