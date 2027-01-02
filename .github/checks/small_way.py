@@ -18,6 +18,7 @@ import shutil
 import sys
 import time
 from types import SimpleNamespace
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +38,26 @@ def following(published):
     print('this source is', value['product_version'], 'now, the latest release is', latest, flush=True)
 
 
+def apart(one, other):
+    """What lies in only one of two programs, or differs there, without FreeVideo's own source."""
+    from PyInstaller.archive.readers import CArchiveReader
+    found = []
+    for path in (one, other):
+        archive, rows = CArchiveReader(str(path)), {}
+        for name, row in archive.toc.items():
+            if name.replace('\\', '/').startswith(('engine-source/', 'freevideo_engine/')):
+                continue
+            if row[4] == 'z':
+                modules = archive.open_embedded_archive(name)
+                rows.update({'module ' + module: zlib.crc32(modules.extract(module, raw=True) or b'') for module in modules.toc if not module.startswith('freevideo_engine')})
+            else:
+                rows[name] = zlib.crc32(archive.extract(name))
+        found.append(rows)
+    before, now = found
+    return [('only before: ' if name not in now else 'only now: ' if name not in before else 'differs: ') + name
+            for name in sorted(before.keys() | now.keys()) if before.get(name) != now.get(name)][:80]
+
+
 def walk(work, earlier, folder, small):
     import self_back_check as back
     from back_check import CannotTell, Version, name_of
@@ -51,6 +72,8 @@ def walk(work, earlier, folder, small):
     fits = back.fits(base, value)
     check('%s can come to %s as a small update' % (new.name, base.name), fits)
     if not fits:
+        for row in apart(earlier / 'FreeVideo.exe', folder / 'FreeVideo.exe'):
+            print('APART', row, flush=True)
         return
     temporary = Path(person.env['TMP'])
     unpacked = lambda: {path.name for path in temporary.glob('_MEI*') if path.is_dir()}

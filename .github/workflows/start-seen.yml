@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: start-seen-${{ github.event.pull_request.number }}
+  group: start-seen-${{ github.event.pull_request.head.sha || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -195,13 +195,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - name: The packages of the launcher, of the page's own Python, and the compiler
+      - name: The packages of the launcher and the compiler
         shell: pwsh
         run: |
           python -m pip install -r constraints/windows-launcher.txt ziglang==0.17.1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
-          python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
       - name: The small program is compiled here
         id: made
@@ -248,6 +245,13 @@ jobs:
           '@ | Set-Content "$env:RUNNER_TEMP/note.py" -Encoding utf8NoBOM
           python -B "$env:RUNNER_TEMP/note.py" "$env:RUNNER_TEMP/before.json" build/windows/dist/launcher-build.json $rel
           exit $LASTEXITCODE
+      # After the build, as at a release: what lies beside the launcher's own packages would be packed with it, and change what an update needs.
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
       - name: What people do with it
         shell: pwsh
         run: |
@@ -282,13 +286,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - name: The packages of the launcher, of the page's own Python, and the compiler
+      - name: The packages of the launcher and the compiler
         shell: pwsh
         run: |
           python -m pip install -r constraints/windows-launcher.txt ziglang==0.17.1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
-          python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
       - name: The small program is compiled here
         id: made
@@ -337,6 +338,13 @@ jobs:
           '@ | Set-Content "$env:RUNNER_TEMP/note.py" -Encoding utf8NoBOM
           python -B "$env:RUNNER_TEMP/note.py" "$env:RUNNER_TEMP/before.json" build/windows/dist/launcher-build.json $rel
           exit $LASTEXITCODE
+      # After the build, as at a release: what lies beside the launcher's own packages would be packed with it, and change what an update needs.
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
       - name: It is clicked five times after the small update
         shell: pwsh
         run: |
@@ -376,13 +384,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - name: The packages of the launcher, of the page's own Python, and the compiler
+      - name: The packages of the launcher and the compiler
         shell: pwsh
         run: |
           python -m pip install -r constraints/windows-launcher.txt ziglang==0.17.1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
-          python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
       - name: The small program is compiled here
         id: made
@@ -428,6 +433,13 @@ jobs:
           print({key: value[key] for key in ('product_version', 'revision', 'version', 'built_at')}, value['asset'])
           '@ | Set-Content "$env:RUNNER_TEMP/note.py" -Encoding utf8NoBOM
           python -B "$env:RUNNER_TEMP/note.py" "$env:RUNNER_TEMP/before.json" build/windows/dist/launcher-build.json $rel
+          exit $LASTEXITCODE
+      # After the build, as at a release: what lies beside the launcher's own packages would be packed with it, and change what an update needs.
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
       - name: The latest release and the published environment
         shell: pwsh
@@ -481,13 +493,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - name: The packages of the launcher, of the page's own Python, and the compiler
+      - name: The packages of the launcher and the compiler
         shell: pwsh
         run: |
           python -m pip install -r constraints/windows-launcher.txt ziglang==0.17.1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
-          python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
       - name: The small program is compiled here
         id: made
@@ -535,6 +544,13 @@ jobs:
           print({key: value[key] for key in ('product_version', 'revision', 'version', 'built_at')}, value['asset'])
           '@ | Set-Content "$env:RUNNER_TEMP/note.py" -Encoding utf8NoBOM
           python -B "$env:RUNNER_TEMP/note.py" "$env:RUNNER_TEMP/before.json" build/windows/dist/launcher-build.json $rel
+          exit $LASTEXITCODE
+      # After the build, as at a release: what lies beside the launcher's own packages would be packed with it, and change what an update needs.
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
           exit $LASTEXITCODE
       - name: It updates itself to the latest release
         shell: pwsh
