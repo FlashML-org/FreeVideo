@@ -21,9 +21,11 @@ HERE = Path(__file__).resolve().parent / 'start_window'
 sys.path.insert(0, str(ROOT))
 COMPILER = '0.17.1'
 NOTE = ROOT / 'freevideo_engine/start_program.json'
-NAMES = ('OPENING_WORD', 'SLOW', 'NOT_OPENED', 'FULL', 'RIGHTS', 'MISSING', 'OTHER', 'RETRY_WORD', 'EXPORT_WORD', 'EXPORTED_WORD', 'REPORT_WORD', 'CLOSE_WORD')  # start_window.WORDS, in its order
+NAMES = ('OPENING_WORD', 'SLOW', 'NOT_OPENED', 'FULL', 'RIGHTS', 'MISSING', 'ALONE', 'OTHER', 'RETRY_WORD', 'EXPORT_WORD', 'EXPORTED_WORD', 'REPORT_WORD', 'CLOSE_WORD',
+         'DOWNLOAD', 'PAGE_WORD')  # start_window.WORDS, in its order
 FACES = {'zh-Hans': 'Microsoft YaHei UI', 'zh-Hant': 'Microsoft JhengHei UI'}
 ISSUES = 'https://github.com/FlashML-org/FreeVideo/issues/new'
+RELEASES = 'https://github.com/FlashML-org/FreeVideo/releases/latest'
 WIDE, SCALE = 180, 3                # the name's width on the screen, and how much larger it is carried for screens with more points
 
 
@@ -81,7 +83,7 @@ def data():
         raise SystemExit('The two pictures of the name are not alike')
     high = min(dark[1], light[1])
     lines = ['/* Made by scripts/start_window.py. */', 'enum { %s, WORD_COUNT };' % ', '.join(NAMES), '#define LANGUAGES %d' % len(rows),
-             '#define ISSUES L"%s"' % ISSUES, '#define NAME_WIDTH %d' % dark[0], '#define NAME_HEIGHT %d' % high, '#define NAME_SCALE %d' % SCALE,
+             '#define ISSUES L"%s"' % ISSUES, '#define RELEASES L"%s"' % RELEASES, '#define NAME_WIDTH %d' % dark[0], '#define NAME_HEIGHT %d' % high, '#define NAME_SCALE %d' % SCALE,
              'static const wchar_t *const TAGS[LANGUAGES] = {%s};' % ', '.join('L"%s"' % tag for tag, _, _ in rows),
              'static const wchar_t *const FACES[LANGUAGES] = {%s};' % ', '.join('L"%s"' % face for _, face, _ in rows),
              'static const wchar_t WORDS[LANGUAGES][WORD_COUNT][%d] = {' % longest,

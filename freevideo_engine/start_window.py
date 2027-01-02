@@ -21,12 +21,15 @@ WORDS = (
     ('The system drive is full. Free some space, then try again.', '系统盘空间不足。请清理出一些空间后重试。'),
     ('This Windows account cannot read or write the FreeVideo folder.', '当前的 Windows 账号不能读写 FreeVideo 的文件夹。'),
     ('Some FreeVideo program files are missing. Install it again; models and videos are kept.', 'FreeVideo 的程序文件不完整。请重新安装，模型和视频都会保留。'),
+    ('This file is only used by FreeVideo itself. Opening it does not install or start FreeVideo.', '这个文件由 FreeVideo 自己使用，双击它不会安装或打开 FreeVideo。'),
     ('FreeVideo stopped while starting. Export the report.', '启动时出错，请导出报告。'),
     ('Try again', '重试'),
     ('Export report', '导出报告'),
     ('Exported', '已导出'),
     ('Report a problem', '提交问题'),
     ('Close', '关闭'),
+    ('Download FreeVideo.exe', '请下载 FreeVideo.exe'),         # one that was downloaded by hand: what to do comes first, it is no failure
+    ('Open releases page', '打开发布页'),
 )
 _window = []
 

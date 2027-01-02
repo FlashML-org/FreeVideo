@@ -62,6 +62,18 @@ static int fingerprint(const wchar_t *text)
     return 1;
 }
 
+/* Whether this one lies where FreeVideo puts it: ...\application\<fingerprint>\FreeVideo.exe. One that was downloaded by hand opens nothing. */
+static int installed(void)
+{
+    wchar_t path[ROOM], *at;
+    wcscpy_s(path, ROOM, own);
+    if ((at = wcsrchr(path, L'\\')) == NULL || _wcsicmp(at, L"\\" PROGRAM)) return 0;
+    *at = 0;
+    if ((at = wcsrchr(path, L'\\')) == NULL || !fingerprint(at + 1)) return 0;
+    *at = 0;
+    return (at = wcsrchr(path, L'\\')) != NULL && !_wcsicmp(at, L"\\application");
+}
+
 static int take(const wchar_t *folder)
 {
     wchar_t path[ROOM];
@@ -266,8 +278,8 @@ int WINAPI wWinMain(HINSTANCE me, HINSTANCE before, PWSTR line, int show)
     if (fv_start_begin(__argc, __wargv)) return 0;      /* another start has the window */
     wcscpy_s(home, ROOM, own);
     for (i = 0; i < 3; i++) if ((end = wcsrchr(home, L'\\')) != NULL) *end = 0;      /* ...\application\<fingerprint>\FreeVideo.exe */
-    if (!find_program()) {
-        fv_start_end(1, FV_MISSING);
+    if (!installed() || !find_program()) {
+        fv_start_end(1, installed() ? FV_MISSING : FV_ALONE);
         return 1;
     }
     with_kept = find_kept();

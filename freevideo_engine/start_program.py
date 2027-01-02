@@ -44,6 +44,7 @@ SHORT = re.compile(r'([0-9a-f]{16})(\.[0-9a-f]{32})?')
 _begun = []
 ASKS, TRIAL, LOOK, TRIES = '/check', 30, 30, 20     # the word at which it ends at once; seconds it has for that; seconds between two looks at it; times an icon is tried
 COOKIE, LINKS = b'MEI\014\013\012\013\016', '_freevideo-data-links.json'          # how the archive in FreeVideo.exe begins its last part, and its list of files that are there twice
+UNPACKED = 400 << 20        # room for the files of one version, and some more: how much it is exactly is known only once they are read
 SPARE = 2 << 30             # left free on the drive they are kept on: with less nothing is kept, and what was kept goes
 LONGEST = 260               # FreeVideo.exe and Windows' own loader find no file whose whole name is as long as this
 AGAIN, CALM = 86400, 60     # seconds until the kept files are compared again, and that FreeVideo is open before they are made or compared
@@ -254,9 +255,10 @@ def _rows(folder):
             yield os.path.relpath(path, folder), os.stat(path).st_size
 
 
-def contents(program):
+def contents(program, write=None):
     """What FreeVideo.exe itself says it unpacks: {name: (bytes, fingerprint)}, read from its own archive. What lies in a folder is no
-    measure for that: where a security program had taken a file away, the folder would pass for whole ever after."""
+    measure for that: where a security program had taken a file away, the folder would pass for whole ever after. `write` is given each
+    file as it is read, (name, data), and for one that is there twice (name, None, the other's name)."""
     found = {}
     with io_path(program).open('rb') as stream:
         end = stream.seek(0, os.SEEK_END)
@@ -281,10 +283,15 @@ def contents(program):
             if len(data) != size_of:
                 raise ValueError('FreeVideo.exe is not whole')
             found[name] = (size_of, hashlib.sha256(data).hexdigest())
+            if write:
+                write(name, data)
             if name == LINKS:
                 links = json.loads(data)
         for row in links:           # files that are there twice are stored once (scripts/pyi_rth_bundle_data.py)
-            found[row['path'].replace('/', '\\')] = found[row['source'].replace('/', '\\')]
+            name, source = (row[key].replace('/', '\\') for key in ('path', 'source'))
+            found[name] = found[source]
+            if write:
+                write(name, None, source)
     return found
 
 
@@ -331,19 +338,80 @@ def keep(program, unpacked=None):
             return False
         if any(digest(stage / KEPT / name.replace('\\', os.sep)) != known for name, (_, known) in whole.items()):
             return False
-        (stage / SUMS).write_text(''.join('%s\t%s\n' % (known, name) for name, (_, known) in sorted(whole.items())), encoding='utf-8', newline='\n')
-        (stage / LIST).write_text(''.join('%d\t%s\n' % (size, relative.replace(os.sep, '\\')) for relative, size in rows) + 'all\t%d\n' % len(rows), encoding='utf-8', newline='\n')
-        if complete(place):             # another FreeVideo was quicker, and somebody may use those
-            return True
-        if place.exists():              # what an earlier one left without its list
-            _remove(place)
-        stage.rename(place)
-        return True
+        return _in_place(stage, place, whole, rows)
     except (OSError, ValueError) as error:
         _log(error)
         return False
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _in_place(stage, place, whole, rows):
+    """The files in `stage` are all there and right: with their lists they become the kept ones, in one step."""
+    (stage / SUMS).write_text(''.join('%s\t%s\n' % (known, name) for name, (_, known) in sorted(whole.items())), encoding='utf-8', newline='\n')
+    (stage / LIST).write_text(''.join('%d\t%s\n' % (size, relative.replace(os.sep, '\\')) for relative, size in rows) + 'all\t%d\n' % len(rows), encoding='utf-8', newline='\n')
+    if complete(place):             # another FreeVideo was quicker, and somebody may use those
+        return True
+    if place.exists():              # what an earlier one left without its list
+        _remove(place)
+    stage.rename(place)
+    return True
+
+
+class _Stopped(Exception):
+    pass
+
+
+def unpack(program, cancel=None):
+    """Before a downloaded version runs for the first time: its files are unpacked where it finds them kept, while the version before it
+    is still open. Whether they are there. Where they are not, it unpacks its own as it starts. `program` has been checked already."""
+    place = _updated(program)
+    if place is None or starter(place.parent.parent) is None:
+        return False
+    try:
+        if complete(place):
+            return True
+    except PermissionError:
+        return False
+    stage = place.with_name(place.name + '.' + uuid.uuid4().hex)
+
+    def write(name, data, source=None):
+        if cancel is not None and cancel.is_set():
+            raise _Stopped
+        if '..' in name or ':' in name or name.startswith('\\') or len(plain(place / KEPT / name.replace('\\', os.sep))) >= LONGEST:
+            raise ValueError('a name that cannot be kept')
+        path = stage / KEPT / name.replace('\\', os.sep)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if data is not None:
+            path.write_bytes(data)
+            return
+        other = stage / KEPT / source.replace('\\', os.sep)
+        try:
+            os.link(other, path)
+        except OSError:
+            shutil.copyfile(other, path)
+    try:
+        (stage / KEPT).mkdir(parents=True)
+        if shutil.disk_usage(stage).free - UNPACKED < SPARE:
+            return False
+        whole = contents(program, write)
+        rows = sorted((name.replace('\\', os.sep), size) for name, (size, _) in whole.items())
+        return sorted(_rows(stage / KEPT)) == rows and _in_place(stage, place, whole, rows)
+    except _Stopped:
+        return False
+    except Exception as error:          # whatever it is, the version opens without them
+        _log(error)
+        return False
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _updated(program):
+    """Where the files of a downloaded version are kept that has not been put in `application` yet: <home>/updates/<fingerprint>/FreeVideo.exe."""
+    program = Path(program)
+    parent = program.parent
+    return io_path(parent.parent.parent) / HOME / parent.name[:16] if (
+        program.name == EXE and re.fullmatch('[0-9a-f]{64}', parent.name) and parent.parent.name == 'updates') else None
 
 
 def used():
@@ -403,7 +471,7 @@ def environment(program, env):
     """`env` for opening `program` again without the small program: with its kept files where they are whole, else it unpacks its own."""
     started, program = str(program), Path(plain(program))          # it compares the first with its own path, as it was started
     home = home_of(program) if windows() else None
-    place = io_path(home) / HOME / program.parent.name[:16] if home else None
+    place = io_path(home) / HOME / program.parent.name[:16] if home else _updated(program) if windows() else None
     try:
         if place is None or _administrator() or not complete(place):
             return _its_own(env)
@@ -522,6 +590,8 @@ def tidy(home):
         if not all(local_path(home.parent, home / name) for name in (HOME, 'application')):
             return
         programs = {path.name[:16] for path in (home / 'application').iterdir() if FOLDER.fullmatch(path.name) and (path / EXE).is_file()}
+        if local_path(home.parent, home / 'updates') and (home / 'updates').is_dir():         # fetched, and not opened yet
+            programs |= {path.name[:16] for path in (home / 'updates').iterdir() if _updated(path / EXE) and (path / EXE).is_file()}
         places = sorted((home / HOME).iterdir())
     except OSError:
         return

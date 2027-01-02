@@ -700,6 +700,70 @@ class Cleanup(Case):
         self.assertEqual({Path(plain(path)) for path in version_cleanup.recorded_targets(self.home.parent)}, {self.small, self.program})
 
 
+class Updated(Case):
+    """A downloaded version is unpacked while the one before it is still open."""
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(self.program.parent)          # it has not been put in `application` yet
+        self.ran()
+        self.program = self.put(self.home / 'updates' / sha(LARGE) / 'FreeVideo.exe', LARGE)
+
+    def test_all_that_it_would_unpack_is_there_and_it_is_opened_with_that(self):
+        env = dict(A='1')
+        with patch.object(start_program, '_administrator', return_value=False):
+            self.assertNotIn('_PYI_ARCHIVE_FILE', start_program.environment(self.program, env))
+            self.assertTrue(start_program.unpack(self.program))
+            opened = start_program.environment(self.program, env)
+        self.assertEqual((opened['_PYI_ARCHIVE_FILE'], opened['_PYI_APPLICATION_HOME_DIR']), (str(self.program), plain(self.kept() / '_MEI00000000')))
+        made = {path.relative_to(self.kept() / '_MEI00000000').as_posix(): path.read_bytes() for path in (self.kept() / '_MEI00000000').rglob('*') if path.is_file()}
+        self.assertEqual(made, {path.relative_to(self.unpacked).as_posix(): path.read_bytes() for path in self.unpacked.rglob('*') if path.is_file()})
+        lists = [(self.kept() / name).read_text(encoding='utf-8') for name in ('files.txt', 'sums.txt')]
+        shutil.rmtree(self.kept())
+        self.put(self.home / 'application' / sha(LARGE) / 'FreeVideo.exe', LARGE)
+        self.assertTrue(start_program.keep(self.home / 'application' / sha(LARGE) / 'FreeVideo.exe'))         # as a start keeps them
+        self.assertEqual(lists, [(self.kept() / name).read_text(encoding='utf-8') for name in ('files.txt', 'sums.txt')])
+
+    def test_what_is_there_already_is_not_made_again(self):
+        self.assertTrue(start_program.unpack(self.program))
+        with patch.object(start_program, 'contents', side_effect=AssertionError('read again')):
+            self.assertTrue(start_program.unpack(self.program))
+
+    def test_tidying_leaves_them_as_long_as_the_download_is_there(self):
+        self.assertTrue(start_program.unpack(self.program))
+        start_program.tidy(self.home)
+        self.assertTrue(start_program.complete(self.kept()))
+        shutil.rmtree(self.program.parent)
+        start_program.tidy(self.home)
+        self.assertFalse(self.kept().exists())
+
+    def test_where_it_cannot_be_done_nothing_is_left_and_the_version_unpacks_its_own(self):
+        import threading
+        from types import SimpleNamespace
+        stopped = threading.Event()
+        stopped.set()
+        harm = archive((('..\\..\\harm.dll', b'1'),))
+        for why, change, cancel in (('stopped', None, stopped),
+                                    ('a full drive', patch.object(start_program.shutil, 'disk_usage', return_value=SimpleNamespace(free=start_program.SPARE)), None),
+                                    ('not written', patch.object(Path, 'write_bytes', side_effect=OSError(28, 'full')), None),
+                                    ('a damaged file', LARGE[:20] + bytes(20) + LARGE[40:], None), ('a name outside', harm, None)):
+            with self.subTest(why=why):
+                if isinstance(change, bytes):
+                    self.program.write_bytes(change)
+                    change = None
+                with change or patch.object(start_program, 'COOKIE', start_program.COOKIE):
+                    self.assertFalse(start_program.unpack(self.program, cancel))
+                self.assertEqual([path.name for path in (self.home / 'opened').iterdir() if path.is_dir()], [])
+                self.assertFalse((self.home / 'harm.dll').exists() or (self.home / 'opened/harm.dll').exists())
+                self.assertIn('PYINSTALLER_RESET_ENVIRONMENT', start_program.environment(self.program, {}))
+
+    def test_only_for_an_installation_whose_icon_opens_them(self):
+        self.small.unlink()
+        self.assertFalse(start_program.unpack(self.program))
+        for program in (self.download, self.home / 'updates/other/FreeVideo.exe', self.program.with_name('FreeVideo-Windows-arm64.exe')):
+            self.assertFalse(start_program.unpack(program))
+        self.assertFalse(self.kept().exists())
+
+
 class Source(unittest.TestCase):
     def test_both_sides_name_the_same_files(self):
         for name in (start_program.NAME, start_program.LIST, start_program.HOME, start_program.KEPT, start_program.EXE, start_program.WAITS, *start_program.FIRST):
@@ -716,6 +780,16 @@ class Source(unittest.TestCase):
     def test_what_it_hands_over_is_what_this_pyinstaller_reads(self):
         pinned = re.search(r'^pyinstaller==(\S+)', (ROOT / 'constraints/windows-launcher.txt').read_text(encoding='utf-8'), re.M | re.I)[1]
         self.assertIn('PyInstaller ' + pinned, SOURCE)       # another one: read its pyi_main.c again and open the real program
+
+    def test_one_that_was_downloaded_by_hand_says_what_to_download(self):
+        """It stands in the list of a release beside FreeVideo.exe. Opened from anywhere but an installation it looks for nothing there."""
+        body = SOURCE[SOURCE.index('int WINAPI wWinMain'):]
+        self.assertRegex(body, r'if \(!installed\(\) \|\| !find_program\(\)\) \{\s+fv_start_end\(1, installed\(\) \? FV_MISSING : FV_ALONE\);')
+        window = (ROOT / 'scripts/start_window/start_window.c').read_text(encoding='utf-8')
+        self.assertIn('why == FV_ALONE ? ALONE', window)
+        self.assertIn('ids[i] == KEY_RETRY ? my.cause != OTHER && my.cause != ALONE', window)          # trying again changes nothing
+        self.assertIn('word(my.cause == ALONE ? DOWNLOAD : NOT_OPENED)', window)        # it is no failure
+        self.assertIn('my.cause == ALONE ? RELEASES', window)
 
     def test_how_it_was_begun_itself_is_not_handed_on(self):
         """What Windows says of a process that has named itself for the taskbar, its small window does, breaks the next one that names itself."""

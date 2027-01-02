@@ -353,7 +353,7 @@ static void draw(Sheet *to)
         SelectObject(to->on, my.bold);
         SetTextColor(to->on, ink());
         SetRect(&text, px(24), px(63), my.width - px(24), px(87));
-        DrawTextW(to->on, word(NOT_OPENED), -1, &text, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        DrawTextW(to->on, word(my.cause == ALONE ? DOWNLOAD : NOT_OPENED), -1, &text, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         SelectObject(to->on, my.font);
         SetTextColor(to->on, quiet());
         sentence(to->on, why(), px(24), px(92), my.width - px(48), 1);
@@ -456,12 +456,12 @@ static void measure(void)
 static void place_keys(void)
 {
     static const int ids[KEYS] = {KEY_RETRY, KEY_EXPORT, KEY_REPORT, KEY_CLOSE};
-    const int texts[KEYS] = {RETRY_WORD, my.saved ? EXPORTED_WORD : EXPORT_WORD, REPORT_WORD, CLOSE_WORD};
+    const int texts[KEYS] = {RETRY_WORD, my.saved ? EXPORTED_WORD : EXPORT_WORD, my.cause == ALONE ? PAGE_WORD : REPORT_WORD, CLOSE_WORD};
     int i, right = my.width - px(24);
     HDC screen = GetDC(my.window);
     HGDIOBJ before = SelectObject(screen, my.font);
     for (i = KEYS - 1; i >= 0; i--) {
-        int show = ids[i] == KEY_RETRY ? my.cause != OTHER : ids[i] == KEY_REPORT ? my.cause == OTHER : ids[i] == KEY_EXPORT ? my.file[0] != 0 : 1;
+        int show = ids[i] == KEY_RETRY ? my.cause != OTHER && my.cause != ALONE : ids[i] == KEY_REPORT ? my.cause == OTHER || my.cause == ALONE : ids[i] == KEY_EXPORT ? my.file[0] != 0 : 1;
         SIZE size;
         if (!my.keys[i]) my.keys[i] = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, my.window, (HMENU)(INT_PTR)ids[i], NULL, NULL);
         SetWindowTextW(my.keys[i], word(texts[i]));
@@ -658,7 +658,7 @@ static LRESULT CALLBACK proc(HWND window, UINT what, WPARAM w, LPARAM l)
     case WM_COPYDATA: take_said((const COPYDATASTRUCT *)l); return TRUE;
     case WM_COMMAND:
         if (LOWORD(w) == KEY_EXPORT) save_report();
-        else if (LOWORD(w) == KEY_REPORT) ShellExecuteW(NULL, L"open", my.address[0] ? my.address : ISSUES, NULL, NULL, SW_SHOWNORMAL);
+        else if (LOWORD(w) == KEY_REPORT) ShellExecuteW(NULL, L"open", my.cause == ALONE ? RELEASES : my.address[0] ? my.address : ISSUES, NULL, NULL, SW_SHOWNORMAL);
         else if (LOWORD(w) == KEY_RETRY) try_again();
         else if (LOWORD(w) == KEY_CLOSE) DestroyWindow(window);
         return 0;
@@ -796,7 +796,7 @@ void fv_start_end(int code, int why)
 {
     HWND window = my.window;
     if (!my.thread) return;
-    if (code && my.state == OPENING) my.cause = why == FV_MISSING ? MISSING : drive_full() ? FULL : my.cause;
+    if (code && my.state == OPENING) my.cause = why == FV_MISSING ? MISSING : why == FV_ALONE ? ALONE : drive_full() ? FULL : my.cause;
     if (window) PostMessageW(window, !code && my.state != ENDED ? FV_END : FV_FAILED, (WPARAM)(DWORD)code, 0);
     WaitForSingleObject(my.thread, INFINITE);       /* a failure stays until the person closes it */
     CloseHandle(my.thread);

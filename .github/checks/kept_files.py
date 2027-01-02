@@ -441,6 +441,30 @@ def main():
             print('ANSWERS', turn, json.dumps(said), 'read by then:', json.dumps(moved(program)), flush=True)
             first_click.nothing_runs(computer)
             time.sleep(3)
+        # five: a version that was downloaded, at its first start, as the one before it opens it; the protection has not seen its files
+        fetched, first = home / 'updates' / digest(program) / program.name, {}
+        fetched.parent.mkdir(parents=True)
+        shutil.copyfile(program, fetched)
+        for turn in range(FIRST_TIMES):
+            for beforehand in (False, True) if turn % 2 else (True, False):
+                check('what was kept goes', start_program._remove(kept) or not kept.exists())
+                scan_windows_release.powershell('Set-MpPreference -DisableRealtimeMonitoring $true; ConvertTo-Json $true')
+                time.sleep(3)
+                scan_windows_release.enable_realtime()
+                began = time.monotonic()
+                there = beforehand and start_program.unpack(fetched)
+                took = round(time.monotonic() - began, 2)
+                before, env = unpacked(), start_program.environment(fetched, dict(computer.env))
+                came, boxes = boxes_seen(lambda: subprocess.Popen([str(fetched)], env=env, cwd=fetched.parent, close_fds=True))
+                first.setdefault(beforehand, []).append(came or LONGEST)
+                check('an update, unpacked beforehand: %s: it opens' % beforehand, came is not None and not boxes and there == beforehand and (unpacked() == before) == beforehand,
+                      'unpacked in %s s, window after %s s, boxes %s' % (took if beforehand else None, came, boxes))
+                first_click.nothing_runs(computer)
+                if beforehand:
+                    count, good = whole()
+                    check('and what was unpacked is whole', good, '%d files' % count)
+        print('MIDDLE an update opens:', {key: statistics.median(rows) for key, rows in first.items()}, 's of', first, '(True: unpacked beforehand)', flush=True)
+        check('an update: unpacked beforehand it opens no slower', statistics.median(first[True]) <= statistics.median(first[False]))
         new = [row for row in scan_windows_release.threat_history() if row['id'] not in reported]
         check('the protection took nothing and reported nothing', not new and start_program.complete(kept) and front.is_file(), str(new)[:600])
     finally:
