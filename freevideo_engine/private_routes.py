@@ -21,6 +21,7 @@ import time
 
 ROOT = '/freevideo/private'
 COOKIE, PASS = 'freevideo_private', 'X-FreeVideo-Private'
+SEEN = 'freevideo_private_moved'      # Folder.moved as this browser last had it
 UNUSED_SECONDS, NO_PAGE_SECONDS, ADDRESS_SECONDS = 15 * 60, 60, 10 * 60
 TICK, SLEPT_SECONDS, LEFT_TICKS = 5., 60, 12
 MOST_BODY, CHUNK, MOST_MOVED = 16 * 1024, 1 << 20, 50
@@ -201,6 +202,8 @@ def add(routes, folder, gate, watch, tell, available=None, moves=None):
         return value
 
     def begun(request):
+        if folder.locked():         # by another page, while this one's password was looked at: what it would get now would open the folder later on
+            raise vaults.Locked
         watch.used()
         cookie, value = gate.begin(request.cookies.get(COOKIE))
         response = answer({'pass': value})
@@ -227,7 +230,12 @@ def add(routes, folder, gate, watch, tell, available=None, moves=None):
             value['locked'] = True
             value.pop('count', None)
             value.pop('damaged', None)
-        return answer(dict(value, available=True, on=False))      # `on`: films made privately, which this version has not
+        response = answer(dict(value, available=True, on=False))      # `on`: films made privately, which this version has not
+        mark = await asyncio.to_thread(folder.moved)
+        if mark and request.cookies.get(SEEN) != mark:      # each browser of this computer once
+            response.headers['Clear-Site-Data'] = '"cache"'     # and nothing else of its own: drafts and sign-in stay
+            response.set_cookie(SEEN, mark, path=ROOT, httponly=True, samesite='Strict', max_age=400 * 86400)
+        return response
 
     @route('POST', '/make')
     async def make(request, body):
@@ -294,11 +302,17 @@ def add(routes, folder, gate, watch, tell, available=None, moves=None):
         if not folder.made():
             raise Refused('not_made')
         await asyncio.to_thread(folder.ready)
+        # The pictures the browser kept of them while they were ordinary works go with the next /status, which a page asks after it moved
+        # some and when its library opens: also where it was closed, or this service ended, in the middle of several.
+        await asyncio.to_thread(folder.moved, secrets.token_hex(8))
         rows = []
         for each in dict.fromkeys(wanted):      # one after the other: each is read twice, and the disk is one
             rows.append(await asyncio.to_thread(moves.bring_in, each, body.get('anyway') is True))
-        # The pictures the browser kept of them while they were ordinary works. Nothing but its cache: drafts and sign-in stay.
-        return answer(dict(works=rows), **({'Clear-Site-Data': '"cache"'} if any(row['ok'] for row in rows) else {}))
+        # Another than while they were moved, for a page may have asked meanwhile. Where all stayed the one before is not put back: another
+        # page may be moving some at the same time, and its mark would go with it.
+        if any(row['ok'] for row in rows):
+            await asyncio.to_thread(folder.moved, secrets.token_hex(8))
+        return answer(dict(works=rows))
 
     @route('POST', '/works/{id:[0-9a-f]{32}}/out', unlocked=True)
     async def take_out(request, body):
@@ -348,25 +362,31 @@ def add(routes, folder, gate, watch, tell, available=None, moves=None):
                 left -= len(data)
             await response.write_eof()
             return response
-        except (vaults.Locked, vaults.Damaged, ValueError):     # locked while it was sent: the rest does not come
+        except Exception as error:      # noqa: BLE001
             if response is None or not response.prepared:
                 raise
+            # Locked while it was sent, or the drive failed: the rest does not come, and no second answer within the film.
+            if not folder.locked() and not isinstance(error, ConnectionError):
+                logging.warning('[FreeVideo] A file of the private folder was not sent whole: %s', type(error).__name__)
             if request.transport is not None:
                 request.transport.abort()
             return response
         finally:
             stream.close()
 
+    async def removing():
+        try:
+            await asyncio.to_thread(moves.remove_left)
+        except Exception as error:      # noqa: BLE001
+            logging.warning('[FreeVideo] Removing the originals of films that were moved: %s', type(error).__name__)
+
     async def ticking():
-        turn = 0
+        turn, left = 0, None
         while True:
             await asyncio.sleep(TICK)
             turn += 1
-            if moves is not None and turn % LEFT_TICKS == 0:
-                try:
-                    await asyncio.to_thread(moves.remove_left)
-                except Exception as error:      # noqa: BLE001
-                    logging.warning('[FreeVideo] Removing the originals of films that were moved: %s', type(error).__name__)
+            if moves is not None and turn % LEFT_TICKS == 0 and (left is None or left.done()):
+                left = asyncio.create_task(removing())      # beside the watch: it can take minutes, and the folder has to lock meanwhile
             try:
                 if watch.due():
                     lock()

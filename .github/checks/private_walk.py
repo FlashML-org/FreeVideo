@@ -73,6 +73,7 @@ class Service:
                                          data=json.dumps(body or {}).encode() if method == 'POST' else None)
         try:
             with self.ask_by.open(request, timeout=120) as answer:
+                self.clears = answer.headers.get('Clear-Site-Data')
                 status, kind, data = answer.status, answer.headers.get_content_type(), answer.read()
         except urllib.error.HTTPError as error:
             status, kind, data = error.code, error.headers.get_content_type(), error.read()
@@ -132,6 +133,11 @@ def walk(top):
         say('a film and a picture are moved in', status == 200 and [(row.get('ok'), row.get('code')) for row in said.get('works', ())] == [(True, None)] * 2, '' if status == 200 and all(r.get('ok') and not r.get('code') for r in said['works']) else said)
         left = found()
         say('nothing of either is left in any file', not left, left or '0 files of %d' % sum(path.is_file() for path in top.rglob('*')))
+        told = []
+        for _ in range(2):
+            service.ask('GET', '/status')
+            told.append(service.clears)
+        say('the browser is told once to let go of what it kept of them', told == ['"cache"', None], told)
         works = {work['kind']: work for work in service.ask('GET', '/works')[1]['works']}
         say('both are in the folder with their words', set(works) == {'film', 'picture'} and all(work['prompt'] == words for work in works.values()))
         address, size, right = works['film']['video'], len(film), True

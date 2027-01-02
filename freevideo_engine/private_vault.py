@@ -125,6 +125,7 @@ def _folder(path):
         path = path.parent
     for each in reversed(missing):
         each.mkdir(mode=0o700, exist_ok=True)
+        _settled(each.parent)       # a film's original goes once the film is in here
 
 
 def _write_private(target, data):

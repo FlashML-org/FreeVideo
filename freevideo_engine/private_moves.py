@@ -245,7 +245,7 @@ class Moves:
                 self._material |= tokens
         used = not left and self._remove_material(tokens)
         return dict(id=identity, ok=True, work=made, **(dict(code='original_left') if left else {}), **(dict(media_left=True) if used else {}),
-                    **(dict(media_yours=True) if outside else {}))
+                    **(dict(media_yours=True) if outside else {}), **self._along(material))
 
     def _forget_english(self, words):
         """The English kept for what was written for a work that went (prompt_english), where no canvas has the words any more."""
@@ -337,7 +337,7 @@ class Moves:
         if not path.is_file() or shown is None:
             raise FileNotFoundError(identity)
         if cards := images.used_by_cards([identity]).get(identity):       # they keep no copy: the character would lose its picture
-            return dict(id=identity, ok=False, code='card_uses', used=[dict(kind='card', title=title) for title in cards])
+            return dict(id=identity, ok=False, code='card_uses', used=self._cards(images, identity, cards))
         try:
             used = [dict(kind='canvas', title=title) for title in _canvases(self.canvases(), name)] if self.canvases() else []
         except sqlite3.Error as error:
@@ -370,7 +370,21 @@ class Moves:
         self._forget_english([record.get('prompt')])
         self.folder.changed()
         left = any(os.path.lexists(io_path(place)) for place in material.values())
-        return dict(id=identity, ok=True, work=made, **(dict(code='original_left') if identity in self._pictures else {}), **(dict(media_left=True) if left else {}))
+        return dict(id=identity, ok=True, work=made, **(dict(code='original_left') if identity in self._pictures else {}), **(dict(media_left=True) if left else {}), **self._along(material))
+
+    @staticmethod
+    def _along(material):
+        """The media that stand no longer in the media folder, by their paths in it: the page that moved the work has its browser let go of
+        what it kept of them (app/src/private/oldCopies.ts)."""
+        gone = [relative for relative, place in material.items() if not os.path.lexists(io_path(place))]
+        return dict(media=gone) if gone else {}
+
+    @staticmethod
+    def _cards(images, identity, names):
+        """The characters, scenes and props that show a picture, so that the page can open one."""
+        found = getattr(images, 'cards_showing', None)
+        rows = found([identity]).get(identity, []) if found is not None else []
+        return [dict(kind='card', title=row['name'], id=row['id'], cast=row['kind']) for row in rows] or [dict(kind='card', title=name) for name in names]
 
     def _forget_picture(self, identity):
         """What the library knew of a picture that went, and its copy in the output folder. What could not be written or removed just

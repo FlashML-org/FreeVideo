@@ -104,12 +104,12 @@ class Folder:
     def _read_state(self):
         try:
             value = json.loads(shared_file.read_text(io_path(self.root / STATE)))
-            return dict(on=value['on'] is True, wrong=max(0, int(value['wrong'])), at=float(value['at']))
+            return dict(on=value['on'] is True, wrong=max(0, int(value['wrong'])), at=float(value['at']), moved=str(value.get('moved') or '')[:32])
         except FileNotFoundError:
-            return dict(on=False, wrong=0, at=0.)
+            return dict(on=False, wrong=0, at=0., moved='')
         except (OSError, ValueError, KeyError, TypeError):
             # Not to be told from one that was on: the films made next are sealed rather than not.
-            return dict(on=self.vault.exists(), wrong=FREE_TRIES, at=self.clock())
+            return dict(on=self.vault.exists(), wrong=FREE_TRIES, at=self.clock(), moved=secrets.token_hex(8) if self.vault.exists() else '')
 
     def _keep_state(self, **changes):
         self._state, before = dict(self._state, **changes), self._state
@@ -125,6 +125,14 @@ class Folder:
     @property
     def on(self):
         return self._state['on']
+
+    def moved(self, mark=None):
+        """A mark that is another after works were moved in: a browser that has not seen it may still keep pictures of them from before.
+        Kept in the folder, for the page or the service may end in the middle of several."""
+        with self._lock:
+            if mark is not None and mark != self._state['moved']:
+                self._keep_state(moved=mark)
+            return self._state['moved']
 
     def switch(self, on):
         with self._lock:
@@ -217,14 +225,14 @@ class Folder:
             if self.vault.exists() or self.vault.lost():
                 raise Refused('made')
             self.vault.make(password)
-            self._load()
+            self._load_or_lock()
         finally:
             self._password_turn.release()
         self.changed()
 
     def unlock(self, password):
         self._try(lambda: self.vault.unlock(password))
-        self._load()
+        self._load_or_lock()
         self.changed()
         try:
             if self.vault.unfinished():
@@ -242,6 +250,13 @@ class Folder:
             self.vault.lock()
             self._works, self._damaged, self._unread = None, 0, set()
         self.changed()
+
+    def _load_or_lock(self):
+        try:
+            self._load()
+        except BaseException:       # it is said to be locked, so the key goes too: nothing would lock it later
+            self.lock()
+            raise
 
     def _load(self):
         with self._load_turn:
@@ -267,7 +282,7 @@ class Folder:
                 if record is not None:
                     self._sort_in(works, path.name, record, older)
             with self._lock:
-                if turn != self._opened:
+                if turn != self._opened or self.vault.locked():
                     raise vaults.Locked
                 self._works, self._damaged, self._coming, self._unread = {**works, **self._coming}, damaged, None, unread
         if unread:
