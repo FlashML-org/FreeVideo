@@ -1,12 +1,16 @@
 """Durable transfers around the pinned providers' metadata and range clients."""
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
+import threading
 import time
 
-from . import network
+from . import download_hash, network
 from .download_cache import discard_read_cache
+from .download_limits import MOST_CONNECTIONS
+from .download_parts import LET_GO_SECONDS
 from .file_ops import in_use, publish
 
 BLOCK = 4 * 2**20
@@ -66,7 +70,68 @@ def ms_completed(target, total, part_size):
     return min(total, done)
 
 
-def ms_parallel(module, url, target, file_size, headers, cookies, progress_callbacks=None):
+ASKED_AGAIN = 3         # a source that turned several away, when it turns the one away too
+
+
+class TurnedAway(BaseException):
+    """A source gave no part while several were asked of it. Not an Exception: the SDK would ask again at once, with as many."""
+
+
+class Connections:
+    """How many parts of one file are fetched at once: as many as the SDK does, or as the person asks for, also when that changes on
+    the way. A source that turns several away is asked for one at a time from then on."""
+    def __init__(self, usual, chosen, turned_away=lambda status: None):
+        self.usual, self.chosen, self.turned_away = usual, chosen, turned_away
+        self.running, self.alone, self.status, self.again, self.changed = 0, False, None, 0, threading.Condition()
+
+    def number(self):
+        return 1 if self.alone else min(self.chosen() or self.usual, MOST_CONNECTIONS)
+
+    def look(self, status):
+        """For each answer of the source."""
+        if status not in (403, 416, 429, 503):
+            self.again = 0
+        elif self.chosen() and self.running > 1 or self.alone and self.again < ASKED_AGAIN:
+            self.again += self.running == 1
+            self.status = status
+            raise TurnedAway()
+
+    def run(self, act, tasks):
+        waiting, failures = deque(tasks), []
+
+        def work(task):
+            while True:
+                try:
+                    act(task)
+                except TurnedAway:
+                    with self.changed:
+                        waiting.appendleft(task)        # what came of it stays
+                        first, self.alone = not self.alone, True
+                        wait = first or self.running == 1
+                    if first:
+                        self.turned_away(self.status)
+                    if wait:
+                        time.sleep(LET_GO_SECONDS)      # the site may count those just ended for a moment yet
+                except BaseException as error:
+                    with self.changed:
+                        failures.append(error)
+                with self.changed:
+                    if failures or not waiting or self.running > self.number():
+                        self.running -= 1
+                        self.changed.notify_all()
+                        return
+                    task = waiting.popleft()
+        with self.changed:
+            while self.running or waiting and not failures:
+                while not failures and waiting and self.running < self.number():
+                    self.running += 1           # each begins with a part of its own: never more of them than parts
+                    threading.Thread(target=work, args=(waiting.popleft(),), daemon=True).start()
+                self.changed.wait(.5)
+        if failures:
+            raise failures[0]
+
+
+def ms_parallel(module, url, target, file_size, headers, cookies, progress_callbacks=None, *, connections=None):
     """Resume both range parts and a merge interrupted after parts were removed.
 
     The SDK normally opens its merge file with 'wb'. Keep its concurrent Range
@@ -137,8 +202,11 @@ def ms_parallel(module, url, target, file_size, headers, cookies, progress_callb
               url, target.name, headers, cookies)
              for start in range(0, file_size, module.DOWNLOAD_PART_SIZE)
              if min(file_size, start+module.DOWNLOAD_PART_SIZE) > offset]
-    with ThreadPoolExecutor(max_workers=min(module.DOWNLOAD_PARALLELS, 16)) as pool:
-        list(pool.map(module._download_part_with_retry, tasks))
+    if connections is not None:
+        connections.run(module._download_part_with_retry, tasks)
+    else:
+        with ThreadPoolExecutor(max_workers=min(module.DOWNLOAD_PARALLELS, 16)) as pool:
+            list(pool.map(module._download_part_with_retry, tasks))
     for callback in callbacks:
         callback.end()
     def merging(done):
@@ -166,11 +234,16 @@ def ms_parallel(module, url, target, file_size, headers, cookies, progress_callb
                 stream.seek(max(0, offset-start))
                 for block in iter(lambda: stream.read(BLOCK), b''):
                     output.write(block)
-                    digest.update(block)
                     discard_read_cache(stream.fileno(), stream.tell()-len(block), len(block))
                     merging(output.tell())
             output.flush()
             os.fsync(output.fileno())
+            with merged.open('rb') as written:      # the fingerprint is that of the file on the disk, not of what it was made from
+                written.seek(offset)
+                discard_read_cache(written.fileno(), offset, end+1-offset)
+                for block in iter(lambda: written.read(BLOCK), b''):
+                    digest.update(block)
+                    discard_read_cache(written.fileno(), written.tell()-len(block), len(block))
             offset = end+1
             # The durable merged prefix owns these bytes now. A crash before
             # unlink leaves overlap, which the next merge skips without replay.
@@ -178,6 +251,7 @@ def ms_parallel(module, url, target, file_size, headers, cookies, progress_callb
     if merged.stat().st_size != file_size:
         raise ValueError('Merged model has an unexpected size')
     publish(merged, target)
+    download_hash.remember(target, digest.hexdigest())
     merging(file_size)
     return digest.hexdigest()
 
@@ -206,8 +280,10 @@ def hf_download(request, module, progress, *, incomplete_path, destination_path,
         keep_beginning(stage, row)
     http_partial = destination.with_suffix(destination.suffix + '.partial')
     continuing_http = http_partial.is_file() and http_partial.stat().st_size > 0
-    if xet_file_data is not None and module.is_xet_available() and not continuing_http:
-        temporary = stage / 'model.xet.incomplete'
+    temporary = stage / 'model.xet.incomplete'
+    # Xet follows neither number of the person, and what it has begun only it can finish: a file begun while one is set comes in parts.
+    in_parts = bool(request.get('follow_limits')) and not (temporary.exists() and temporary.stat().st_size)
+    if xet_file_data is not None and module.is_xet_available() and not continuing_http and not in_parts:
         if temporary.exists() and temporary.stat().st_size:
             complete = temporary.stat().st_size == row['bytes'] and network.hash_file(temporary,
                 'sha256' if row.get('sha256') else 'sha1', not row.get('sha256'), discard_cache=True) == (row.get('sha256') or row['git_blob'])
@@ -229,7 +305,7 @@ def hf_download(request, module, progress, *, incomplete_path, destination_path,
         # pinned digest and never appends an ignored Range response.
         network.download([(request['source'], url_to_download)], destination, row.get('sha256') or row['git_blob'],
             lambda done, total, rate: progress(done, total, rate), size=row['bytes'],
-            network={'allow_model_restart': request.get('allow_model_restart', False)},
+            network={'allow_model_restart': request.get('allow_model_restart', False), **({'limits_path': request['limits_path']} if request.get('limits_path') else {})},
             headers_for=lambda _: [key + ': ' + value for key, value in headers.items()],
             algorithm='sha256' if row.get('sha256') else 'sha1', git_blob=not row.get('sha256'),
             category=network.model_family(row))

@@ -509,24 +509,84 @@ def copy_progress(source, target, progress):
             output.write(chunk)
             done += len(chunk)
             progress(done, total)
+        on_disk(output)
+
+
+WRITTEN_AT_ONCE = 2**20             # a file from this size on is on the disk before it has its name; smaller ones all together (put_on_disk)
+PUT_ON_DISK_SECONDS = 20
+
+
+def on_disk(output):
+    """What was written is on the disk, not only in the system's memory: after a power cut a file could have its full length and zeros in it."""
+    output.flush()
+    os.fsync(output.fileno())
+
+
+def put_on_disk(paths):
+    """The same for many small files at once. A disk that is slow at it is not waited for longer than PUT_ON_DISK_SECONDS."""
+    from concurrent.futures import ThreadPoolExecutor
+    end = time.monotonic() + PUT_ON_DISK_SECONDS
+
+    def one(path):
+        if time.monotonic() < end:
+            try:
+                with open(path, 'r+b') as stored:
+                    os.fsync(stored.fileno())
+            except OSError:
+                pass            # one that lets nothing be written, or is held: it is as it was
+    with ThreadPoolExecutor(8) as threads:
+        list(threads.map(one, paths))
+
+
+PAGE = 4096
+LOST_AT_LEAST = 64          # fewer bytes that became zeros may be somebody's own change (a switch turned off): such a file is not ours to write again
+
+
+class _Unfinished:
+    """Whether a file, read beside the whole one a piece at a time, lacks only what never reached the disk. A file system leaves that as whole pages
+    of zeros, or as zeros from some byte to the end of the file; anything else, a page with zeros at its end before other content too, is a change."""
+
+    def __init__(self):
+        self.ended, self.kept, self.lost = False, False, 0
+
+    def takes(self, stored, whole):
+        if len(stored) != len(whole):
+            return False
+        if stored == whole and not self.ended:
+            self.kept = self.kept or bool(stored.strip(b'\0'))
+            return True
+        for at in range(0, len(stored), PAGE):
+            mine, page = stored[at:at + PAGE], whole[at:at + PAGE]
+            here = len(mine.rstrip(b'\0'))
+            if here and (self.ended or not page.startswith(mine[:here])):
+                return False
+            self.kept = self.kept or here > 0
+            if mine != page:
+                self.ended = self.ended or here > 0
+                self.lost += len(page) - here - page.count(0, here)
+        return True
+
+    def enough(self):
+        return not self.lost or self.lost >= LOST_AT_LEAST or not self.kept
 
 
 def is_cut_short(path, reader, size):
-    """The file at `path` stops early: shorter than `size`, every byte the start of `reader`.
+    """The file at `path` is an unfinished write of `reader`: it stops early, or has zeros where nothing was written yet.
 
-    That is what an interrupted write leaves. A file that differs in any other way
+    That is what an interrupted write leaves, the zeros where the computer went off. A file that differs in any other way
     is someone's own and is never treated as cut short.
     """
     try:
         have = io_path(path).stat().st_size
-        if have >= size:
+        if have > size:
             return False
+        unfinished = _Unfinished()
         with io_path(path).open('rb') as stored:
             while True:
                 chunk = stored.read(4 * 2**20)
                 if not chunk:
-                    return True
-                if reader.read(len(chunk)) != chunk:
+                    return unfinished.enough()
+                if not unfinished.takes(chunk, reader.read(len(chunk))):
                     return False
     except OSError:
         return False
@@ -534,7 +594,7 @@ def is_cut_short(path, reader, size):
 
 def cut_short_of(target, source, have, size):
     """True when `target` (of `have` bytes) is an unfinished copy of the verified `source`."""
-    if have >= size:
+    if have > size:
         return False
     try:
         if os.path.samefile(target, source):
@@ -734,8 +794,7 @@ def archive_plan(path, destination, value=None, progress=lambda **kw: None, rest
 def import_state(root, value, destination, progress=lambda **kw: None, archive=None, restore=False):
     """Unchanged files, files that differ from the package, and files an installed copy supplies.
 
-    A file an interrupted write left short, every byte the start of the ZIP's own, is neither
-    unchanged nor different: it is written again from the ZIP. With `restore` (Repair of an installation that does not
+    A file an interrupted write left unfinished (is_cut_short) is neither unchanged nor different: it is written again from the ZIP. With `restore` (Repair of an installation that does not
     start) so is a changed file of the environment's own Python; no other changed file is.
     """
     found = listing(root) if root.is_dir() else {}
@@ -752,7 +811,8 @@ def import_state(root, value, destination, progress=lambda **kw: None, archive=N
             continue  # Absent, or cut short by an interrupted write: extracted again.
         if current[0] != row['bytes'] or (known.get(row['path']) != [*current, row['sha256']]
                 and not content_matches(root / row['path'], row, current, progress)):
-            if restore and value['kind'] == 'runtime' and row['path'].startswith('python/'):
+            if restore and value['kind'] == 'runtime' and row['path'].startswith('python/') or (
+                    archive is not None and current[0] == row['bytes'] and _unwritten_of(archive, row, root)):
                 cut.add(row['path'])
             else:
                 differing.append(row)
@@ -760,6 +820,15 @@ def import_state(root, value, destination, progress=lambda **kw: None, archive=N
             valid[row['path']] = [*current, row['sha256']]
     missing = sum(r['bytes'] for r in value['files'] if r['path'] not in valid and r['path'] not in reused)
     return dict(valid=valid, differing=differing, reused=reused, missing=missing, cut=cut)
+
+
+def _unwritten_of(archive, row, root):
+    """Whether a file of the right length is the ZIP's own with parts of it never written (the computer went off)."""
+    try:
+        with zipfile.ZipFile(archive) as opened, opened.open(PREFIX + row['path']) as whole:
+            return is_cut_short(root / row['path'], whole, row['bytes'])
+    except DAMAGED as error:
+        raise damaged(archive) from error
 
 
 def room(root, missing):
@@ -875,6 +944,7 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
             pass
     title = import_title(value)
     progress(done=done, total=total, detail=title, activity='')
+    small = []
     with zipfile.ZipFile(path) as archive:
         for row in value['files']:
             if cancelled():
@@ -899,6 +969,10 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
                             output.write(data); done += len(data)
                             digest.update(data)
                             progress(done=done, total=total, detail=title)
+                        if row['bytes'] >= WRITTEN_AT_ONCE:
+                            on_disk(output)
+                        else:
+                            small.append(target)
                 except DAMAGED as error:
                     raise damaged(path) from error
                 check_parent(full=False)
@@ -913,6 +987,7 @@ def _extract_archive(path, destination, value, origin, approved, progress, cance
                     raise ValueError(model_repair.FILE_CHANGED + ' ' + plain(target)) from error
                 verified[row['path']] = [*stamp(target), row['sha256']]
     guard.release(0)  # Folders held for the run of files are let go before the receipt and marker.
+    put_on_disk(small)      # before the receipt, which says of each that it is right
     record_verified()
     guard.check()
     marker.write_bytes(value['raw'])
@@ -1007,7 +1082,8 @@ def assembly_plan(runtime, models, progress=lambda **kw: None, *, model_dirs=())
         if row['path'] not in here:
             placements.append(('place', src, target))
         elif not os.path.samefile(target, src):
-            if cut_short_of(target, src, here[row['path']][0], row['bytes']):
+            short = here[row['path']][0] < row['bytes']
+            if short and cut_short_of(target, src, here[row['path']][0], row['bytes']):
                 # An interrupted write left the start of this very file: it is finished, not reviewed.
                 placements.append(('complete', src, target))
                 return
@@ -1015,6 +1091,9 @@ def assembly_plan(runtime, models, progress=lambda **kw: None, *, model_dirs=())
             # verified, or never recorded): read it once. The same content is
             # certified where it is; a different one is kept and reviewed.
             if here[row['path']][0] != row['bytes'] or not content_matches(target, row, here[row['path']], progress):
+                if not short and cut_short_of(target, src, here[row['path']][0], row['bytes']):
+                    placements.append(('complete', src, target))
+                    return
                 replacements.append(different_model(target, row, reserved))
                 placements.append(('place', src, target))
 

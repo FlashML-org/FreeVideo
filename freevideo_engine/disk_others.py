@@ -14,7 +14,7 @@ import time
 
 from .long_paths import io_path, plain
 
-REPLACED = re.compile(r'.+\.replaced-\d{8}(-\d+)?')       # model_repair.replacement, image_pack
+REPLACED = re.compile(r'.+\.(replaced-\d{8}(-\d+)?|set-aside-\d{15,20})')       # model_repair.replacement, image_pack; network.retain_partial
 GOING = '.removing'
 COPYING = re.compile(r'model-copy-[a-z0-9_]{8}\.copying')        # offline_packages.place_model
 DAY = 86400
@@ -251,7 +251,7 @@ def _sources(root):
 
 
 def _replaced(root):
-    """Model files that a repair put aside under another name, as they were not what was published: perhaps a person's own."""
+    """Model files that a repair or a download put aside under another name, as they were not what was published: perhaps a person's own."""
     from .installation_cleanup import local_path
     paths = []
     for place in ('models', 'prepared', 'FreeVideo-files/models'):

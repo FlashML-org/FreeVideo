@@ -123,6 +123,8 @@ NOTE_COLORS = ('ink', 'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pin
 NOTE_TEXT_MIN = (96, 48)         # a text's smallest width and height; a smaller rect is made this size
 NOTE_SIZES = ('s', 'm', 'l')
 NOTE_SHAPES = ('rect', 'ellipse')
+GROUP_NOTE_MAX = 4000            # characters over a group's cards: its workflow in a sentence, and how it is used
+GROUP_NOTE_FROM = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,63}/[a-z0-9][a-z0-9-]{0,63}/[0-9]{1,3}')
 COORDINATE = 1e7
 WRITTEN_OVER = 1                # the file's user_version once write_over_earlier went through it
 KEEP_OPERATIONS = 2000          # per canvas; a client further behind than this reloads the whole document
@@ -414,6 +416,21 @@ def _without_results(card):
     return dict(card, settings=_with_results(card, card.get('settings'), {}) or None) if is_node(card) else card
 
 
+def _unmet(card):
+    """The people of a script's shot who have no card of their own yet (canvas_script), or None."""
+    shot = (card.get('settings') or {}).get('shot') if isinstance(card.get('settings'), dict) else None
+    return shot.get('names') if isinstance(shot, dict) else None
+
+
+def _with_unmet(card, names):
+    """The card with these people noted so. They go as the library gets their cards, which is no change of what someone wrote:
+    an undo of their words is not stopped by it, and leaves the note as it is now."""
+    if _unmet(card) == names or not isinstance((card.get('settings') or {}).get('shot'), dict):
+        return card
+    shot = {key: value for key, value in card['settings']['shot'].items() if key != 'names'}
+    return dict(card, settings=dict(card['settings'], shot=dict(shot, names=names) if names else shot))
+
+
 def is_result_ref(value):
     return isinstance(value, str) and len(value) <= MAX_REF and bool(RESULT_REF.fullmatch(value)) and '..' not in value.split(':', 1)[1].split('/')
 
@@ -450,10 +467,10 @@ def _results(value, path, *, cards=None):
             continue
         if name == 'ran':
             tries = held.get('tries') if isinstance(held, dict) else None      # of a run whose result was looked at: made so often, and none was as asked
-            if not isinstance(held, dict) or set(held) - {'tries'} != {'job', 'at'} or not isinstance(held['job'], str) or not ID.match(held['job']) \
-                    or 'tries' in held and (type(tries) is not int or not 1 < tries <= 99):
-                raise _invalid(f'{path}/ran', 'the run {job, at, tries?}')
-            out[name] = dict(job=held['job'], at=_number(held['at'], f'{path}/ran/at', 0, 1e12), **(dict(tries=tries) if tries else {}))
+            if not isinstance(held, dict) or set(held) - {'tries', 'unasked'} != {'job', 'at'} or not isinstance(held['job'], str) or not ID.match(held['job']) \
+                    or 'tries' in held and (type(tries) is not int or not 1 < tries <= 99) or held.get('unasked', True) is not True:
+                raise _invalid(f'{path}/ran', 'the run {job, at, tries?, unasked?}')
+            out[name] = dict(job=held['job'], at=_number(held['at'], f'{path}/ran/at', 0, 1e12), **(dict(tries=tries) if tries else {}), **(dict(unasked=True) if 'unasked' in held else {}))
             continue
         if name == 'running':
             if not isinstance(held, dict) or set(held) != {'jobs'} or not isinstance(held['jobs'], list) or not 0 < len(held['jobs']) <= RESULT_EACH \
@@ -567,6 +584,24 @@ def _rect(value, path):
         raise _invalid(path, 'a rectangle {x, y, w, h}')
     return dict(x=_number(value['x'], path + '/x'), y=_number(value['y'], path + '/y'),
                 w=_number(value['w'], path + '/w', 1, COORDINATE), h=_number(value['h'], path + '/h', 1, COORDINATE))
+
+
+def _group_from(value, path):
+    """The plugin's workflow a group, or its words, came with; None: none."""
+    if value is not None and (not isinstance(value, str) or not GROUP_NOTE_FROM.fullmatch(value)):
+        raise _invalid(path, 'a workflow of a plugin: "<owner>/<plugin>/<its place in the list>"')
+    return value
+
+
+def _group_note(value, path):
+    """What stands over a group's cards: {text, from}, None without words. `from`: the plugin's workflow they came with, for as long as nobody
+    changed them, so that they are read in the language the page is in now; the words are kept for where that plugin is gone."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not set(value) <= {'text', 'from'} or not isinstance(value.get('text'), str) or len(value['text']) > GROUP_NOTE_MAX:
+        raise _invalid(path, f'{{text, from}}: a text of up to {GROUP_NOTE_MAX} characters')
+    came = _group_from(value.get('from'), path + '/from')
+    return dict(text=value['text'], **({'from': came} if came else {})) if value['text'].strip() else None
 
 
 def _field(name, value, path):
@@ -1192,8 +1227,8 @@ def _apply(change, operation, path, *, imported=False):
         change.put('links', identity, None)
     elif kind == 'group':
         segment = operation.get('segment')
-        if not isinstance(segment, dict) or not set(segment) <= {'id', 'title', 'cards', 'production'}:
-            raise _invalid(path + '/segment', 'a segment {id, title, cards}')
+        if not isinstance(segment, dict) or not set(segment) <= {'id', 'title', 'cards', 'production', 'note', 'from'}:
+            raise _invalid(path + '/segment', 'a segment {id, title, cards, note, from}')
         identity = _identity(segment.get('id'), path + '/segment/id')
         if any(s['id'] == identity for s in document['segments']):
             raise _invalid(path + '/segment/id', 'an id no other segment on this canvas uses')
@@ -1206,7 +1241,9 @@ def _apply(change, operation, path, *, imported=False):
         if production is not None:
             _identity(production, path + '/segment/production')
         others = [dict(s, cards=[c for c in s['cards'] if c not in cards]) for s in document['segments']]
-        change.segments(others + [dict(id=identity, title=title, cards=list(cards), production=production)])
+        note = _group_note(segment.get('note'), path + '/segment/note')
+        came = _group_from(segment.get('from'), path + '/segment/from')
+        change.segments(others + [dict(id=identity, title=title, cards=list(cards), production=production, **(dict(note=note) if note else {}), **({'from': came} if came else {}))])
     elif kind == 'join':
         # Cards into a segment already there (a card made inside a group on the page): they leave any other segment
         # and follow its own cards; one already in it stays where it is.
@@ -1248,6 +1285,14 @@ def _apply(change, operation, path, *, imported=False):
             raise _gone(path + '/segment', 'a segment on this canvas')
         title = _field('title', operation.get('title'), path + '/title')
         change.segments([dict(s, title=title) if s['id'] == segment else s for s in document['segments']])
+    elif kind == 'describe':
+        # What a group is for and how it is used, over its cards; null, or words with nothing in them: it says nothing any more.
+        segment = _identity(operation.get('segment'), path + '/segment')
+        if not any(s['id'] == segment for s in document['segments']):
+            raise _gone(path + '/segment', 'a segment on this canvas')
+        note = _group_note(operation.get('note'), path + '/note')
+        change.segments([dict({name: value for name, value in s.items() if name != 'note'}, **(dict(note=note) if note else {})) if s['id'] == segment else s
+                         for s in document['segments']])
     elif kind == 'settings':
         values = operation.get('set')
         if not isinstance(values, dict) or not values:
@@ -1617,7 +1662,8 @@ def _step_back(document, start, end, held=frozenset()):
         elif area == 'cards' and isinstance(old['value'], dict) and isinstance(new['value'], dict) and isinstance(current, dict):
             was, then, now = (_without_results(value) for value in (old['value'], new['value'], current))
             fields = {name for name in set(was) | set(then) if was.get(name) != then.get(name)} - {'fit'}
-            changed = {name for name in fields if now.get(name) != then.get(name)}
+            same_people = _with_unmet(now, _unmet(then))
+            changed = {name for name in fields if same_people.get(name) != then.get(name)}
             if changed & set(TOGETHER):
                 changed |= fields & set(TOGETHER)
             plans.append(dict(old=old, new=new, current=current, fields=fields, changed=changed, back=None))
@@ -1665,6 +1711,8 @@ def _step_back(document, start, end, held=frozenset()):
                     card[name] = old['value'][name]
                 else:
                     card.pop(name, None)
+            if 'settings' in going and _unmet(old['value']) == _unmet(new['value']):
+                card = _with_unmet(card, _unmet(current))
             if 'settings' in going and is_node(card):
                 settings = _with_results(card, card.get('settings'), results(current))
                 if settings is not None:
@@ -2636,6 +2684,13 @@ class CanvasStore:
     def undo(self, identity, base_revision, key, *, by=None, revision=None):
         """Take back the author's newest change, or (`revision`) that one of theirs, leaving their later ones."""
         return self._step(identity, base_revision, key, by, redo=False, chosen=revision)
+
+    def taken_back(self, identity, prefix):
+        """[(before, after)], the entries of each change whose key begins with `prefix` and that stands undone."""
+        with self.lock:
+            rows = self.db.execute("SELECT inverse, after FROM operations WHERE canvas = ? AND kind = 'change' AND undone IN (1, 2) "
+                                   'AND substr(key, 1, ?) = ? ORDER BY revision', (identity, len(prefix), prefix)).fetchall()
+        return [(json.loads(before), json.loads(after)) for before, after in rows]
 
     def redo(self, identity, base_revision, key, *, by=None):
         return self._step(identity, base_revision, key, by, redo=True)

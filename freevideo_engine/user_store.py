@@ -53,12 +53,16 @@ KEYS = {
     'freevideo.canvas.aiSeen': 16 * KB,
     # Whether finished videos in view keep playing: 'on' or 'off'.
     'freevideo.canvas.loop': 1 * KB,
+    # The plugins' cards added last, by the Add menu and its window of all of them (app/src/add/functions.ts): a list of at most 24 ids.
+    'freevideo.canvas.functions': 16 * KB,
     # The plugin cards whose other settings are unfolded (plugins/nodeBox.tsx): the last 60 cards' ids.
     'freevideo.canvas.nodeOpen': 16 * KB,
     # What a plugin did last with a creation (app/src/plugins/moreEdits.ts): that node's name, first in "More edits" the next time.
     'freevideo.app.last-edit': 1 * KB,
     # The creation panel's draft (app/src/studio/keep): prompt and its versions, size, length, steps, LoRAs, media rows.
     'freevideo.app.studio_draft': 256 * KB,
+    # The user's own words for the views of a character (app/src/studio/cast/ownWords.ts): a text for each view they changed.
+    'freevideo.cast.prompts': MB,
     # Which words of a prompt still say how a character looked who was changed for another (app/src/generate/oldLooks.ts): places alone.
     'freevideo.app.old_looks': 16 * KB,
     # The image view's (app/src/image/draft.ts): prompt, boxes, seed and reference pictures, one entry for each of the last
@@ -96,7 +100,7 @@ KEYS = {
     # (app/src/settings/appearance/switched.ts): '1'.
     'freevideo.app.language-said': 1 * KB,
     # Canvas annotations' switch (app/src/notes/on.ts): '1' turns them on in this browser, '0' off.
-    'freevideo.canvas.notes': 1 * KB,
+    'freevideo.canvas.notes': 1 * KB, 'freevideo.canvas.voice': 4 * KB,
     # Set once the canvas has said how a box is drawn over several cards (app/src/multiselect/later.tsx): '1'.
     'freevideo.canvas.box-hint': 1 * KB,
     # The saved workflows (app/src/flows/store.ts): a JSON list of {id, name, clip}, for every canvas. The words in one were kept there

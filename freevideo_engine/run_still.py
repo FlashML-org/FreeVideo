@@ -75,7 +75,7 @@ def reading(processes):
 
 SLOW_SECONDS = 180.       # a step that goes on for this long without a word of how far it is,
 SLOW_STEPS = 2.           # or for this many times the longest one before, is said to be a long one
-TOLD = ('said_at', 'slow_since', 'still_since', 'again', 'first_steps', 'afresh')    # what a run's `overall` carries of this, all the way to its card
+TOLD = ('said_at', 'slow_since', 'still_since', 'again', 'first_steps', 'afresh', 'card_wait')    # what a run's `overall` carries of this, all the way to its card
 
 
 def again(retry):

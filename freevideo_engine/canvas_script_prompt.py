@@ -12,8 +12,15 @@ SPEAKING = ('{who} speaks', '{who}说话')
 SPEAKING_HOW = ('{who} speaks, {how}', '{who}{how}说话')
 SPEAKING_TO = ('{who} speaks to {toward}', '{who}对{toward}说话')
 SPEAKING_TO_HOW = ('{who} speaks to {toward}, {how}', '{who}{how}对{toward}说话')
+# Somebody whose voice is heard over their own picture, or who only thinks the line; and how the video model is told of the voice.
+LIPS_CLOSED = ("{who}'s lips stay closed", '{who}闭着嘴，没有开口')
+OVER_THE_PICTURE, ITS_LIPS_CLOSED = 'says in an off-screen voiceover', ', lips completely closed'
 # A longer manner ("头也不抬") reads as its own clause before whom the line is said to.
 SPEAKING_TO_AFTER = ('{who}, {how}, speaks to {toward}', '{who}{how}，对{toward}说话')
+
+# Who stands on which side, said again in the shots where somebody speaks (canvas_script._sides): a script in Chinese says it once, where
+# the scene begins, and every shot is made from its own words alone.
+SIDES = {'左': '{who}在左边', '右': '{who}在右边', '中': '{who}在中间'}
 
 # The question about a script, (English, Chinese): one entry for every numbered line. A script written in Chinese is asked
 # in Chinese, any other in English: asked in Chinese, the local model described an English script in Chinese.
@@ -21,6 +28,13 @@ SCENE_ROW = ('[scene] %s', '[场景] %s')
 LINE_ROW = ('[line] %s%s: %s', '[台词] %s%s：%s')
 HOW = (' (%s)', '（%s）')
 PEOPLE = ('People: %s. ', '人物：%s。')
+# Which of the library's characters somebody of a script is, when no name of theirs is written the same (canvas_script.nicknames).
+NICKNAMES = (
+    'A script calls people by other names than the character library does: by a nickname, a short form, a form of address or the name in another '
+    'language. For each person of the script, in order, give the one character of the library who may be the same person by the name. '
+    'Give "nobody" when the names have nothing to do with each other.\nLibrary: %s.\nScript:\n%s',
+    '剧本里叫一个人，用的可能不是作品库里的名字，而是昵称、简称、称谓，或者另一种语言的名字。按顺序给出剧本里每个人从名字看可能是作品库里的哪一个角色。'
+    '名字之间没有关系的，给出“nobody”。\n作品库：%s。\n剧本：\n%s')
 EVERY_LINE = (
     'The script below has %d numbered lines. Go line by line, from line 1 to line %d, one entry for every line, in '
     'order. For each entry write: line (the number of that line), same (true when this line is in the same shot as '
@@ -63,3 +77,20 @@ ENGLISH_TIMES = {
     'early morning', 'late morning', 'late afternoon', 'late night', 'daybreak', 'magic hour', 'golden hour'}
 ENGLISH_WHEN = (r'(?:(?:a |an |the )?(?:[a-z0-9]+ )*(?:later|earlier|after|before)|continuous|same(?: time)?|simultaneous|flashback|dream|present'
                 r'|(?:the )?next [a-z]+|[0-9]{4})')
+
+# Words before a colon that label a field of the script, not a speaker.
+NOT_SPEAKERS = {_w.casefold() for _w in ('时间', '地点', '人物', '场景', '画面', '备注', '注', '景别', '镜头', '字幕', '道具', '服装',
+                                         '音效', '音乐', '剧本', '标题', '集', '第', 'time', 'place', 'note', 'scene', 'title',
+                                         'location', 'cast', 'sound', 'music', 'title card', 'on screen', 'angle on', 'close on',
+                                         '剧名', '片名', '集数', '时长', '秒数', '运镜', '机位', '镜头运动', '风格', '色调', '氛围', '配乐', 'bgm', '动作', '画面内容',
+                                         '画面描述', '外景', '内景', '台词', '对白', '产品', '角色', 'duration', 'camera', 'style', 'dialogue', 'action', 'visual')}
+# Of those, the words that with a number or a letter are somebody without a name: 角色A, 人物1.
+PEOPLE_LABELS = {'人物', '角色', 'cast'}
+# The label of what is seen, which goes: what stands after it is the picture. And the label of what is said.
+PICTURE_LABELS = {'画面', '画面内容', '画面描述', '动作', 'action', 'visual'}
+SAID_LABELS = {'台词', '对白', 'dialogue'}
+# What the lines under a shot's heading give its shot, by the columns of a shot table.
+SHOT_FIELDS = {'时长': 'seconds', '秒数': 'seconds', 'duration': 'seconds', '景别': 'framing', '运镜': 'camera', '机位': 'camera', '镜头运动': 'camera',
+               'camera': 'camera', '音效': 'sound', '音乐': 'sound', '配乐': 'sound', 'bgm': 'sound', 'sound': 'sound', 'music': 'sound'}
+# Of those, the fields that name something to see; the others (the time, the place, a note, music) are no shot by themselves.
+SEEN_FIELDS = {'画面', '外景', '内景', '镜头', '字幕', '道具', '服装', 'title card', 'on screen', 'angle on', 'close on'}

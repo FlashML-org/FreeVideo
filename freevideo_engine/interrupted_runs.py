@@ -91,7 +91,7 @@ def _cut_off(folder, since, now):
     if not isinstance(state, dict):
         return None
     kind = 'image' if state.get('kind') == 'image' else 'video'
-    if state.get('status') not in UNFINISHED:
+    if state.get('status') not in UNFINISHED or state.get('listed') is True:
         return None
     made = kind == 'video' and _made(folder, state)
     job = state.get('job')
@@ -147,30 +147,7 @@ def sweep(output_root, since):
     Returns how many were added."""
     root = Path(output_root)
     now = time.time()
-    first = time.strftime('%Y-%m-%d', time.gmtime(now - jobs_journal.KEEP_SECONDS - 24 * 3600))
-    found = []
-    try:
-        images = os.path.join(io_path(root / 'FreeVideo'), IMAGE_RUNS)
-        for run in list(os.scandir(images)):
-            if not run.is_dir(follow_symlinks=False) or is_junction(run.path):   # a link is never followed or removed
-                continue
-            if jobs_journal.REPORT.fullmatch(run.name) and _discarded(run.path, now):   # only the folders made here
-                _remove(run.path)
-                continue
-            found += filter(None, [_cut_off(run.path, since, now)])
-    except OSError:
-        pass
-    try:
-        days = [day.path for day in os.scandir(io_path(root / 'FreeVideo'))
-                if DAY.fullmatch(day.name) and day.name >= first and day.is_dir(follow_symlinks=False)]
-    except OSError:
-        return 0
-    for day in days:
-        try:
-            folders = [run.path for run in os.scandir(day) if run.is_dir(follow_symlinks=False)]
-        except OSError:
-            continue
-        found += filter(None, (_cut_off(folder, since, now) for folder in folders))
+    found = [run for _, run in _runs(root, since, now)]
     if not found:
         return 0
     known = {row['id'] for row in jobs_journal.read(root=root)}
@@ -185,6 +162,67 @@ def sweep(output_root, since):
         jobs_journal.append(row, root=root)
         added += 1
     return added
+
+
+def listed(output_root, identities):
+    """These are listed elsewhere (later.after_a_crash), under a new id when they are made: no later start lists the runs that were cut
+    off. The folders stay, for their reports. Never raises."""
+    try:
+        now = time.time()
+        for folder, (identity, _, _, _, status, _) in _runs(Path(output_root), now + 1, now):
+            if identity not in identities or status != 'interrupted':
+                continue
+            record = Path(folder) / RECORD
+            try:
+                before, state = os.stat(record), json.loads(record.read_bytes())
+                temporary = record.with_name(RECORD + '.partial')
+                temporary.write_text(json.dumps(dict(state, listed=True), ensure_ascii=False), encoding='utf-8')
+                os.utime(temporary, ns=(before.st_atime_ns, before.st_mtime_ns))      # it is dropped by its age
+                os.replace(temporary, record)
+            except (OSError, ValueError):
+                _LOG.warning('What was cut off may be listed twice.', exc_info=True)
+    except Exception:
+        _LOG.warning('What was cut off may be listed twice.', exc_info=True)
+
+
+def _runs(root, since, now):
+    """The folder of each run that was cut off before `since`, and what _cut_off says of it."""
+    first = time.strftime('%Y-%m-%d', time.gmtime(now - jobs_journal.KEEP_SECONDS - 24 * 3600))
+    folders = []
+    try:
+        images = os.path.join(io_path(root / 'FreeVideo'), IMAGE_RUNS)
+        for run in list(os.scandir(images)):
+            if not run.is_dir(follow_symlinks=False) or is_junction(run.path):   # a link is never followed or removed
+                continue
+            if jobs_journal.REPORT.fullmatch(run.name) and _discarded(run.path, now):   # only the folders made here
+                _remove(run.path)
+                continue
+            folders.append(run.path)
+    except OSError:
+        pass
+    try:
+        days = [day.path for day in os.scandir(io_path(root / 'FreeVideo'))
+                if DAY.fullmatch(day.name) and day.name >= first and day.is_dir(follow_symlinks=False)]
+    except OSError:
+        return []
+    for day in days:
+        try:
+            folders += [run.path for run in os.scandir(day) if run.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+    return [(folder, run) for folder in folders if (run := _cut_off(folder, since, now)) is not None]
+
+
+def last_run(output_root):
+    """The folder of the video that was begun last, where it did not come to its end; else None."""
+    root = Path(io_path(Path(output_root) / 'FreeVideo'))
+    for day in sorted((day for day in root.iterdir() if DAY.fullmatch(day.name)), reverse=True)[:2]:
+        records = [run / RECORD for run in day.iterdir() if (run / RECORD).is_file()]
+        if records:
+            latest = max(records, key=lambda path: path.stat().st_mtime)
+            state = json.loads(latest.read_text(encoding='utf-8'))
+            return latest.parent if state.get('status') in UNFINISHED else None
+    return None
 
 
 def once(output_root, since):

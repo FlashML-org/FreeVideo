@@ -347,6 +347,8 @@ class ComfyHost:
                 return None, ('memory' if error in ('ram_space', 'disk_space') else 'busy' if error == 'busy'
                               else 'unusable' if error == 'split_failed' else 'too_long' if error == 'context_length'
                               else 'failed')
+            if phase == 'waiting_gpu':          # other programs hold the card: it goes on by itself, and that time is not its own
+                clock = slept.Awake()
             if cancelled() or clock() > 900:
                 service.cancel(job)
                 stopping = time.monotonic() + 30
@@ -563,6 +565,14 @@ class _Current:
         return getattr(runner, name)
 
 
+class CannotContinue(ValueError):
+    """This installation cannot make one part go on from another; `body` says so to the page."""
+
+    def __init__(self, body):
+        super().__init__('Not available')
+        self.body = body
+
+
 def register(host_factory=None):
     """Routes and runner. The package never passes `host_factory`; only a test harness supplies another host."""
     global RUNNER
@@ -674,30 +684,36 @@ def register(host_factory=None):
         except (ValueError, OSError) as failure:
             return refused(failure)
 
+    async def begin(value, request=None):
+        """The chain made of what the page sends; `request`: its own, None for one that was asked for earlier (later.py)."""
+        task = page_chain.take(value)
+        if task['view'] and isinstance(value.get('extra_data', {}), dict):
+            # Kept with the chain, so each part's queue row and progress message say which view asked: they reach
+            # every view, and can come before the task list's entry does.
+            value = dict(value, extra_data=dict(value.get('extra_data', {}), freevideo_view=task['view']))
+        from .audio_use_request import graph_audio, prepare_chain
+        if isinstance(value.get('prompt'), dict) and value.get('node') in value['prompt']:
+            if graph_audio(value['prompt'], value['node']):
+                from . import host
+                folder_paths = host.folders()
+                value = await asyncio.to_thread(prepare_chain, value, folder_paths.get_input_directory())
+        normalized = chain_store.validate(value)
+        if not fake and os.environ.get('FREEVIDEO_CHAIN_INDEPENDENT') != '1':
+            missing = {key for row in normalized['blocks'] for key in CONTINUE_INPUTS
+                       if row[key] is not None} - continuation_directions()
+            if missing:
+                raise CannotContinue(host_unavailable_body('after' if 'after' in missing else 'other'))
+        chain = await asyncio.to_thread(runner.create, value, True)
+        await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task, request)
+        return chain
+    server._freevideo_begin_chain = begin
+
     @server.routes.post('/freevideo/chain')
     async def create(request):
         try:
-            value = await body(request)
-            task = page_chain.take(value)
-            if task['view'] and isinstance(value.get('extra_data', {}), dict):
-                # Kept with the chain, so each part's queue row and progress message say which view asked: they reach
-                # every view, and can come before the task list's entry does.
-                value = dict(value, extra_data=dict(value.get('extra_data', {}), freevideo_view=task['view']))
-            from .audio_use_request import graph_audio, prepare_chain
-            if isinstance(value.get('prompt'), dict) and value.get('node') in value['prompt']:
-                if graph_audio(value['prompt'], value['node']):
-                    from . import host
-                    folder_paths = host.folders()
-                    value = await asyncio.to_thread(prepare_chain, value, folder_paths.get_input_directory())
-            normalized = chain_store.validate(value)
-            if not fake and os.environ.get('FREEVIDEO_CHAIN_INDEPENDENT') != '1':
-                missing = {key for row in normalized['blocks'] for key in CONTINUE_INPUTS
-                           if row[key] is not None} - continuation_directions()
-                if missing:
-                    return response(host_unavailable_body('after' if 'after' in missing else 'other'), 409)
-            chain = await asyncio.to_thread(runner.create, value, True)
-            await asyncio.to_thread(page_chain.record, server, runner, chain['id'], task, request)
-            return response({'chain': chain})
+            return response({'chain': await begin(await body(request), request)})
+        except CannotContinue as failure:
+            return response(failure.body, 409)
         except (ValueError, OSError) as failure:
             return refused(failure)
 

@@ -51,9 +51,7 @@ def read_fields(folder, login=None):
     if not registry.ID.fullmatch(plugin_id or '') or folder.name not in _folder_names(plugin_id, login):
         raise Problem('not_a_plugin', 'The plugin description names another plugin than its folder.')
     version = get('version')
-    try:
-        registry.semver(version)
-    except (TypeError, ValueError):
+    if registry.semver(version) is None:
         raise Problem('bad_version', 'The plugin version must look like 1.0.0.')
     permissions = get('permissions') or []
     permissions = sorted(set(permissions)) if isinstance(permissions, list) and all(isinstance(p, str) for p in permissions) else permissions
@@ -104,7 +102,7 @@ def read_fields(folder, login=None):
     declared = get('licence', 'license')
     highlights = get('highlights')
     if isinstance(highlights, list):
-        highlights = [registry.plain_text(h).strip() if isinstance(h, str) else h for h in highlights]
+        highlights = registry.highlights_that_fit([registry.plain_text(h).strip() if isinstance(h, str) else h for h in highlights]) or None
     if highlights is not None and registry.highlights_problem(highlights):
         raise Problem('bad_highlights', registry.highlights_problem(highlights).capitalize() + '.')
     return dict(id=plugin_id, name=registry.plain_text(get('name') or plugin_id).strip()[:80], version=version, highlights=highlights,
@@ -128,13 +126,9 @@ def workflow_files(value):
 
 
 def with_workflow(fields, files):
-    """Raises when a plugin with a node is to be published without a workflow people can put on the canvas; files: those that go out."""
+    """Raises when a workflow or a writing style it names does not go out with it; files: those that do."""
     plugin_contents.skills_going(fields, files)
-    if 'node' not in (fields['kinds'] or ()):
-        return
-    if not fields['workflows']:
-        raise Problem('bad_workflows', 'A plugin with a node comes with at least one example workflow ("workflows" in plugin.json), which people can put on the canvas and run.')
-    gone = [name for name in fields['workflows'] if name not in files]
+    gone = [name for name in fields['workflows'] or () if name not in files]
     if gone:
         raise Problem('bad_workflows', 'Files of its example workflows are not among the plugin files.', files=gone[:8])
 
@@ -142,6 +136,7 @@ def with_workflow(fields, files):
 def usage_of(value):
     """The manifest's usage (plugin_usage) as the registry lists it, {text, pictures?}, or None when there is none."""
     usage = value.get('usage') if isinstance(value, dict) else None
+    usage = dict(text=usage) if isinstance(usage, str) else usage
     if isinstance(usage, dict):   # shown text: no hidden characters
         usage = {k: v for k, v in dict(usage, text=registry.usage_text(usage.get('text'))).items() if k in ('text', 'pictures') and v}
         usage = usage if usage.get('text') else None

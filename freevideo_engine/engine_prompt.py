@@ -538,6 +538,32 @@ class HostQueue:
 QUEUE = []
 
 
+async def json_body(request):
+    try:
+        return await request.json()
+    except Exception:
+        return None
+
+
+def allowed(request, *, write):
+    """None, or the refusal (403) for a request this instance does not take."""
+    from aiohttp import web
+    from .agent import access
+    from .agent.jobs import JobError
+    from . import proxy_identity
+    try:
+        access.check(request, local=True, lan=True)
+        if write and 'Origin' in request.headers:
+            if request.headers.get(WRITE_HEADER) != '1':
+                raise JobError('page_session_required', 'Write header missing')
+            if proxy_identity.trusted(request) and not proxy_identity.check_csrf(request):
+                raise JobError('page_session_required', 'CSRF proof missing')
+    except JobError as error:
+        return web.json_response(dict(error=dict(type=error.code, message=error.message, details='', extra_info={}),
+                           node_errors={}), status=403)
+    return None
+
+
 def register():
     from . import host
     server = host.server()
@@ -554,31 +580,8 @@ def register():
     from .queued_rewrite import install_engine
     install_engine(server, queue)
 
-    async def json_body(request):
-        try:
-            return await request.json()
-        except Exception:
-            return None
-
     def answer(value, status=200):
         return web.json_response(value, status=status)
-
-    def allowed(request, *, write):
-        """None, or the refusal (403) for a request this instance does not take."""
-        from .agent import access
-        from .agent.jobs import JobError
-        from . import proxy_identity
-        try:
-            access.check(request, local=True, lan=True)
-            if write and 'Origin' in request.headers:
-                if request.headers.get(WRITE_HEADER) != '1':
-                    raise JobError('page_session_required', 'Write header missing')
-                if proxy_identity.trusted(request) and not proxy_identity.check_csrf(request):
-                    raise JobError('page_session_required', 'CSRF proof missing')
-        except JobError as error:
-            return answer(dict(error=dict(type=error.code, message=error.message, details='', extra_info={}),
-                               node_errors={}), 403)
-        return None
 
     def guarded(write):
         def wrap(handler):

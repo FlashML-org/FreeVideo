@@ -473,6 +473,16 @@ def resident_releases(rows):
 FALLBACK_REASONS = ('switched_off', 'no_card_read', 'one_card')
 
 
+def card_waited(value):
+    """card_wait.Wait.record() with nothing else in it."""
+    value = value if isinstance(value, dict) else {}
+    found = {key: value[key] for key in ('times', 'seconds', 'needed_bytes', 'others_bytes')
+             if type(value.get(key)) in (int, float) and 0 <= value[key] < 1e15}
+    if value.get('ended') in ('again', 'ours', 'tries', 'cancelled'):
+        found['ended'] = value['ended']
+    return found
+
+
 def multi_gpu_fallback(value):
     """The single-card fallback of the multi-GPU queue as it may leave this computer: a fixed reason and two small
     counts (cards found by the last read, reads made), or None."""
@@ -938,6 +948,10 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
             cleaned['stood_still'] = {key: stood[key] for key in ('step', 'silent_seconds', 'still_seconds') if type(stood.get(key)) is int}
             if isinstance(stood.get('phase'), str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', stood['phase']):
                 cleaned['stood_still']['phase'] = stood['phase']
+        waited_card = card_waited(bridge.get('waited_for_card'))
+        if waited_card:
+            # There was no room on the card though the video took the least it can: how long it waited, and how often it went on by itself (card_wait).
+            cleaned['waited_for_card'] = waited_card
         fallback = multi_gpu_fallback(bridge.get('multi_gpu_fallback'))
         if fallback is not None:
             # The launcher started this ComfyUI for the multi-GPU queue, which could not start: why, as fixed words and counts.
@@ -966,7 +980,8 @@ def write(output, report=None, bridge=None, *, _retry=None, live=False, restarte
                 cleaned['length_limit_assumed'] = assumed
         except Exception:
             pass
-        save(target, cleaned)
+        from .plugin_code import unnamed
+        save(target, unnamed(cleaned))
         return target
     except Exception:
         # Diagnostics must not turn a saved video into a failed request, nor

@@ -218,7 +218,7 @@ def encode(tail, base, *, device='cuda', before_upload=None, posterior='mode'):
     from contextlib import ExitStack
     import numpy as np
     import torch
-    from .media_encoding import _retry_in_host_memory, encode_visual
+    from .media_encoding import _retry_in_host_memory, encode_visual_in_room
     from .vae_weights import load_audio_vae, load_video_encoder
     on_mps = torch.device(device).type == 'mps'
     empty = torch.mps.empty_cache if on_mps else (
@@ -235,7 +235,7 @@ def encode(tail, base, *, device='cuda', before_upload=None, posterior='mode'):
             memory = bounded.enter_context(bounded_encoder(vae, device=device))
         for name in ('hi', 'lo'):
             pixels = np.load(tail[name], mmap_mode='r', allow_pickle=False)
-            latent = _retry_in_host_memory(memory, lambda: encode_visual(vae, pixels, device=device, posterior=posterior))
+            latent = _retry_in_host_memory(memory, lambda: encode_visual_in_room(vae, pixels, device=device, posterior=posterior))
             if latent.shape[2] != LATENT_FRAMES:
                 raise ValueError('Unexpected continuation latent frames')
             result['video_' + name] = latent.numpy()

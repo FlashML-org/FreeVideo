@@ -12,6 +12,7 @@ import logging
 import math
 from pathlib import Path
 import re
+import unicodedata
 
 TEXT_DEFAULTS = dict(font='sans', size=64/1080, color='#ffffff', backing='outline', bold=True,
                      align='center', x=.5, y=.5, fade=False)
@@ -100,13 +101,33 @@ def coverage():
     return json.loads((WEB/'editor_text_coverage.js').read_text().removeprefix('export default ').removesuffix(';\n'))
 
 
+def _faces(font, bold, table):
+    """What a text is drawn with, in the order a character is looked for: its font, the sans, FreeVideo's faces of other scripts."""
+    weight = '700' if bold else '400'
+    return [table[font][weight], table['sans'][weight], *table.get('other', ())]
+
+
+def _face_of(char, faces):
+    """The first of the faces that has the character, or None."""
+    cp = ord(char)
+    for face in faces:
+        index = bisect_right(face['ranges'], [cp, 0x10ffff]) - 1
+        if index >= 0 and cp <= face['ranges'][index][1]:
+            return face
+
+
+def face_for(text, font, bold, table):
+    """(font, bold) a text is drawn with: where a letter of it is only in a face of another script, the plain sans those faces go with, so
+    that one line never mixes two looks. A sign such as the euro takes its own face beside any font."""
+    own = _faces(font, bold, table)[:2]
+    letters = {c for c in composed(text) if unicodedata.category(c)[0] == 'L' and not _face_of(c, own)}
+    return ('sans', False) if any(_face_of(c, table.get('other', ())) for c in letters) else (font, bold)
+
+
 def missing_glyphs(text, font, bold, table):
-    """Pure, stable-order, unique missing characters for this exact face."""
-    ranges = table[font]['700' if bold else '400']['ranges']
-    def contains(cp):
-        index = bisect_right(ranges, [cp, 0x10ffff]) - 1
-        return index >= 0 and cp <= ranges[index][1]
-    return [c for c in dict.fromkeys(text) if c not in '\n\t' and not contains(ord(c))]
+    """Pure, stable-order, unique characters that none of the faces of this font has."""
+    faces = _faces(font, bold, table)
+    return [c for c in dict.fromkeys(composed(text)) if c not in '\n\t' and not _face_of(c, faces)]
 
 
 def style_of(project, clip):
@@ -125,13 +146,53 @@ def missing_project(project):
     return result
 
 
+_PARTS = re.compile('[\u0300-\u036f\u1100-\u11ff\u3099\u309a]')
+
+
+def composed(text):
+    """A letter written as itself and its accent, or a Korean syllable as its parts (as some files have them), as the one character the
+    faces have. Anything else stays as written. web/editor_text_layout.js does the same."""
+    return unicodedata.normalize('NFC', text) if _PARTS.search(text) else text
+
+
 @lru_cache(maxsize=64)
-def _font(name, bold, size):
+def _open(file, digest, size):
     from PIL import ImageFont
-    entry = coverage()[name]['700' if bold else '400']
-    path = WEB/'fonts'/entry['file']
-    _verify_font(str(path),entry['sha256'])
+    path = WEB/'fonts'/file
+    _verify_font(str(path),digest)
     return ImageFont.truetype(str(path), size)
+
+
+@lru_cache(maxsize=None)
+def _ruler(path):
+    from PIL import ImageFont
+    return ImageFont.truetype(path, 2000)
+
+
+@lru_cache(maxsize=8192)
+def _share(path, char):
+    return _ruler(path).getlength(char) / 2000
+
+
+def advance(font, char):
+    """How wide a character is, as the page has it. At its own size the font rounds every character to a whole pixel, and a line of
+    the export was up to 4% longer than on the page and broke at another word."""
+    return _share(font.path, char) * font.size
+
+
+def _font(name, bold, size):
+    entry = coverage()[name]['700' if bold else '400']
+    return _open(entry['file'], entry['sha256'], size)
+
+
+def _font_of(text, name, bold, size):
+    """{character: the font it is drawn with}: its own font for what none has."""
+    faces = _faces(*face_for(text, name, bold, coverage()), coverage())
+    result = {}
+    for char in set(text) | {' '}:
+        face = _face_of(char, faces) or faces[0]
+        result[char] = _open(face['file'], face['sha256'], size)
+    return result
 
 
 @lru_cache(maxsize=8)
@@ -141,14 +202,28 @@ def _verify_font(path, digest):
         logging.getLogger(__name__).warning('Text font coverage is out of date; using font: %s', path)
 
 
-def wrap_text(text, measure, width):
+# Written without spaces between the words (Chinese, Japanese, Thai): a line may end at any of these.
+_APART = re.compile('[\\s\u0e00-\u0e7f\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff]')
+
+
+def wrap_text(text, measure, width, words=True):
+    """A line ends between two words; a word longer than a line is cut where the line is full, as every line is without `words`. The same
+    as web/editor_text_layout.js."""
     lines = []
     for paragraph in text.replace('\t','    ').split('\n'):
         line = ''; advance = 0
         for char in paragraph:
             amount = measure(char)
-            if line and advance + amount > width:
-                lines.append(line); line = ''; advance = 0
+            first = False      # a space that would start a line
+            while line and advance + amount > width:
+                at = len(line)
+                if words and not _APART.match(char):
+                    while at and not _APART.match(line[at-1]): at -= 1
+                at = at or len(line)
+                lines.append(line[:at].rstrip() if words else line[:at]); line = line[at:]; advance = sum(measure(c) for c in line)
+                if words and not line and char == ' ':
+                    first = True; break
+            if first: continue
             line += char; advance += amount
         lines.append(line)
     return lines
@@ -156,16 +231,21 @@ def wrap_text(text, measure, width):
 
 def text_layout(text, style, kind, width, height):
     size = max(1, math.floor(style['size']*height+.5))
-    font = _font(style['font'],style.get('bold',False),size)
-    measure = lambda c: font.getlength(c)
+    text = composed(text)
+    fonts = _font_of(text,style['font'],style.get('bold',False),size)
+    measure = lambda c: advance(fonts[c], c)
     all_lines = wrap_text(text, measure, width*.86)
+    if kind == 'subtitle' and len(all_lines) > 2:
+        # Two lines of a subtitle are shown: whole words never cost it the words at its end.
+        full = wrap_text(text, measure, width*.86, words=False)
+        if len(full) <= 2: all_lines = full
     lines = all_lines[:2] if kind == 'subtitle' else all_lines
     advances = [sum(measure(c) for c in line) for line in lines]
     boxes = []
     for line in lines:
         x = 0; box = None
         for char in line:
-            b = font.getbbox(char,anchor='ls')
+            b = fonts[char].getbbox(char,anchor='ls')
             if b[2] > b[0] and b[3] > b[1]:
                 b = (b[0]+x,b[1],b[2]+x,b[3])
                 box = b if box is None else (min(box[0],b[0]),min(box[1],b[1]),max(box[2],b[2]),max(box[3],b[3]))
@@ -182,7 +262,7 @@ def text_layout(text, style, kind, width, height):
     else: y=height*style['y']-h/2
     align=style.get('align','center')
     positions=[(x+(w-a)*(0 if align == 'left' else 1 if align == 'right' else .5),y+stroke-top+i*line_height) for i,a in enumerate(advances)]
-    return dict(lines=lines, positions=positions, bounds=[x-stroke,y,w+2*stroke,h], over_two=len(all_lines)>2, size=size, stroke=stroke, font=font)
+    return dict(lines=lines, positions=positions, bounds=[x-stroke,y,w+2*stroke,h], over_two=len(all_lines)>2, size=size, stroke=stroke, fonts=fonts)
 
 
 def active_text(project, number):
@@ -212,10 +292,11 @@ def _drawn(text, style, kind, width, height):
     # Outline is one translucent black layer; the opaque fill is drawn over it.
     for line,(x,y) in zip(layout['lines'],layout['positions']):
         for char in line:
+            font=layout['fonts'][char]
             if layout['stroke']:
-                draw.text((x,y),char,font=layout['font'],anchor='ls',fill=(0,0,0,217),stroke_width=layout['stroke'],stroke_fill=(0,0,0,217))
-            draw.text((x,y),char,font=layout['font'],anchor='ls',fill=style['color'])
-            x+=layout['font'].getlength(char)
+                draw.text((x,y),char,font=font,anchor='ls',fill=(0,0,0,217),stroke_width=layout['stroke'],stroke_fill=(0,0,0,217))
+            draw.text((x,y),char,font=font,anchor='ls',fill=style['color'])
+            x+=advance(font,char)
     box=layer.getchannel('A').getbbox()
     return box and (layer.crop(box),box)
 

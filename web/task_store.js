@@ -302,6 +302,8 @@ export function imageSource(store, {client, storage = null, poll = 500, now = st
                 if (status.slow) patch.meta.slow = true;
                 if (status.prompt_cut) patch.meta.prompt_cut = status.prompt_cut;
                 if (state === 'queued' && status.waiting) patch.meta.waiting = status.waiting;
+                // Back in the line after it had begun (no room on the card): it begins again, and its pictures count from one.
+                if (state === 'queued' && serial) { serial = 0; if (preview) revokeURL(preview); preview = ''; patch.meta.preview = null; }
                 // The service stopped the rest of a batch whose first pictures failed for one reason (it says which, on each).
                 if (status.halted) patch.meta.halted = status.halted;
                 if (state === 'failed') patch.failure = {code: status.error || 'generation_failed', report_id: status.report_id || null, stage: status.stage,

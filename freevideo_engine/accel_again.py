@@ -29,19 +29,24 @@ def request_of(said):
     # A name only a newer version has (a workflow from there): not something this one can make.
     from . import tiers
     from .generation import FAST_MODE_OPTIONS
-    if said['step_cache'] not in ('none', *tiers.STEP_CACHES) or said['fast_mode'] not in FAST_MODE_OPTIONS:
+    if said['step_cache'] != 'none' and not tiers.step_cache_known(said['step_cache']) or said['fast_mode'] not in FAST_MODE_OPTIONS:
         return None
     try:
         tiers.attention(said['attention'])
     except ValueError:
         return None
-    return {name: said[name] for name in kinds}
+    rule = said.get('step_rule')
+    if rule is not None:
+        from .plugin_code import is_name
+        if not is_name(rule):
+            return None
+    return dict({name: said[name] for name in kinds}, **({'step_rule': rule} if rule else {}))
 
 
 def needs_its_set(request):
     """Whether these steps are not enough to say it: another maker's model, an attention of its own, or a first pass of another count
     than the installation's own LoRA is made for."""
-    return bool(request.get('model') or request['attention'] or request['two_pass'] and request['base_steps'] != 8)
+    return bool(request.get('model') or request['attention'] or request.get('step_rule') or request['two_pass'] and request['base_steps'] != 8)
 
 
 def _same(one, other):
@@ -140,6 +145,14 @@ def _here(root, request):
     the engine: a set from a computer with another card."""
     from . import accel_use, tiers
     from .schemes import resolve
+    if request['step_cache'] not in ('none', *tiers.STEP_CACHES):
+        from .plugin_pieces import there
+        if not there(request['step_cache']):
+            return False
+    if request.get('step_rule'):
+        from .plugin_pieces import there
+        if not there(request['step_rule']):
+            return False
     named = tiers.attention(request['attention'])
     if named:
         data, machine = accel_use._data(accel_use._read(root)), accel_use.machine(root)

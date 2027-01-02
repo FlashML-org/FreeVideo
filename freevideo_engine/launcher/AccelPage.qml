@@ -39,9 +39,7 @@ Item {
     readonly property var kinds: (ready ? view.groups : []).map(function(group) { return Object.assign({id: group.slots[0]}, group) })
         .filter(function(group) { return kindWords[group.id] !== undefined })
         .sort(function(a, b) { return kindOrder.indexOf(a.id) - kindOrder.indexOf(b.id) })
-    // Every kind keeps its tab: what the chosen model has no place for is greyed there, and no tab moves.
-    readonly property var tabKinds: !kinds.length ? [] : kindOrder.map(function(id) { for (var i = 0; i < kinds.length; i++) if (kinds[i].id === id) return {id: id, there: true}; return {id: id, there: false} }).filter(function(kind) { return kind.there || !another })
-    // Another video model than the usual one: what it has not at all is not drawn, where the usual one's is grey until its steps allow it.
+    readonly property var tabKinds: kinds.length ? kindOrder.filter(function(id) { return kindOf(id) !== null }).map(function(id) { return {id: id} }) : []        // what has nothing that goes with this set is not drawn
     readonly property bool another: !!view.family && view.family !== "h3"
     // The one way of sampling of another video model: nothing is to be told apart, so its steps go without a name. By the row, not by
     // the model alone: a change is drawn before the other model's lists are here.
@@ -61,7 +59,7 @@ Item {
         var seen = {}, rows = stack.map(function(row) {
             seen[row.id] = (seen[row.id] || 0) + 1
             var kind = kindOf(row.slots[0])
-            return Object.assign({key: row.id + (seen[row.id] > 1 ? "#" + seen[row.id] : ""), spot: row.slots[0] + (seen[" " + row.slots[0]] = (seen[" " + row.slots[0]] || 0) + 1), kind: kind ? kind.id : "", title: page.small || !roomy(titleOf(row)) && row.name !== "Original" ? shortOf(row) : titleOf(row), note: placeOf(row), busy: busyOf(row), lost: isLost(row.id)}, row)
+            return Object.assign({key: row.id + (seen[row.id] > 1 ? "#" + seen[row.id] : ""), spot: row.slots[0] + (seen[" " + row.slots[0]] = (seen[" " + row.slots[0]] || 0) + 1), kind: kind ? kind.id : "", title: page.small || !roomy(titleOf(row)) && row.name !== "Original" ? shortOf(row) : titleOf(row), note: placeOf(row) || (kind && kind.id === "sampler" ? samplerName : ""), busy: busyOf(row), lost: isLost(row.id) || goneWord(row.id) !== "", lack: goneWord(row.id)}, row)
         })
         function rank(row) { var i = kindOrder.indexOf(row.kind); return i < 0 ? kindOrder.length : i }
         rows.sort(function(a, b) { return rank(a) - rank(b) })
@@ -104,6 +102,9 @@ Item {
     readonly property var titles: { var all = []; for (var kind in lists) lists[kind].forEach(function(row) { if (!row.own) all.push(called(row.name) + (kind !== "sampler" ? "" : row.steps > 12 ? " " + row.steps : " 8 + 3")) }); return all }
     readonly property var chosen: { for (var i = 0; i < layers.length; i++) if (layers[i].key === at) return layers[i]; return null }
     function isLost(id) { return ready && !!view.lost && view.lost.indexOf(id) >= 0 }      // a file of this computer that is not there any more
+    // Of a piece that a plugin brings: what the plugin is called, and that it is off or was removed; "" for one of ours.
+    function pluginOf(id) { var said = ready && view.plugins ? view.plugins[id] : undefined; return said ? (saidIn(said.i18n, true) || {}).name || said.name : "" }
+    function goneWord(id) { var said = ready && view.plugins ? view.plugins[id] : undefined; return !said || !said.gone ? "" : said.gone === "off" ? t("Plugin is off", "插件已关闭") : said.gone === "stopped" ? t("Plugin cannot be used now", "插件现在不能使用") : t("Plugin uninstalled", "插件已卸载") }
     function layerOf(id) { for (var i = 0; i < layers.length; i++) if (layers[i].id === id) return layers[i]; return null }
     onLayersChanged: {
         var got = wished ? layerOf(wished) : null
@@ -153,12 +154,25 @@ Item {
     }
     function sizeOf(bytes) { return bytes < 1e11 ? win.gb(bytes) : Math.round(bytes / 1e9) + "\u00a0GB" }       // a whole model is told in whole GB
     function titleOf(row) { var steps = stepsOf(row); return unnamed === row.id && steps ? steps : (called(row.name) || t("Unknown", "认不出的配件")) + (steps ? " " + steps : "") }
+    // What takes the steps: the model's own way (""), or one a plugin brings.
+    readonly property var samplers: ready && view.samplers ? view.samplers : null
+    readonly property string samplerName: { var found = samplers ? samplers.choices.filter(function(one) { return one.id === samplers.value })[0] : undefined; return found ? found.name : "" }
     function placeOf(row) {
         if (row.places.length < 2 || row.slots.length === row.places.length) return ""
         return row.slots[0] === "attention_window" ? t("Local", "局部") : row.slots[0] === "attention_global" ? t("Global", "全局") : ""
     }
     // Whose the pieces in the lists are, and under which licence: one paragraph each in the window of the licences.
     readonly property var makers: ready && view.makers ? view.makers : []
+    // The sets that plugins bring; none where no plugin has one that can be used here.
+    readonly property var brought: ready && view.brought ? view.brought : []
+    // What a plugin says in several languages, in the window's own: that one, its language without the country, then English, then
+    // whatever its author wrote (not with `plain`: what has a plain form beside it, as a plugin's name).
+    function saidIn(said, plain) {
+        if (!said) return undefined
+        var short_ = uiLanguage.split("-")[0], tags = [uiLanguage, short_].concat(Object.keys(said).filter(function(one) { return one.split("-")[0] === short_ }), ["en"], plain ? [] : Object.keys(said))
+        for (var i = 0; i < tags.length; i++) if (said[tags[i]] !== undefined) return said[tags[i]]
+        return undefined
+    }
     readonly property var loading: ready ? view.loading : null
     readonly property var link: ready && view.link ? view.link : null
     readonly property int percent: loading && loading.bytes > 0 ? Math.min(99, Math.floor(100 * loading.done / loading.bytes)) : 0
@@ -196,7 +210,7 @@ Item {
     readonly property string maker: { for (var i = 0; i < layers.length; i++) if (layers[i].kind === "sampler") return called(layers[i].name) || ""; return "" }      // whose steps are on
     readonly property var model: { for (var i = 0; i < layers.length; i++) if (layers[i].kind === "model") return layers[i]; return null }
     // The one line about the chosen piece, below the list. With one precision there is nothing to tell apart.
-    function sayOf(row) { return row.kind === "precision" && rowsOf("precision").length === 1 || row.kind === "model" && (!fetched(row.bytes) || coming(row.id) && loading.state !== "failed") ? "" : lineOf(row.line) }
+    function sayOf(row) { return row.kind === "precision" && rowsOf("precision").length === 1 || row.kind === "model" && (!fetched(row.bytes) || coming(row.id) && loading.state !== "failed") ? "" : row.line && row.line.words === "scheme.step_cache.plugin" ? t("From the plugin \"{plugin}\"", "来自插件“{plugin}”", {plugin: pluginOf(row.id)}) : lineOf(row.line) }
     // What choosing it fetches, the model it needs with it: the newer figures are the pyramid's. What is made here from files of
     // this computer counts as a byte short until then (model_providers.Beside): no size is said of that, and it is not a download.
     function fetched(bytes) { return bytes < 8 ? 0 : bytes }
@@ -210,6 +224,10 @@ Item {
         case "machine": return t("Does not support this graphics card", "不支持这张显卡")
         case "not_installed": case "not_offered": case "planned": return t("Cannot be installed in this version", "当前版本不能安装")
         case "card_50": return t("Needs a GeForce RTX 50 series card", "需要 50 系显卡")
+        case "plugin_off": return t("Plugin is off", "插件已关闭")
+        case "plugin_stopped": return t("Plugin cannot be used now", "插件现在不能使用")
+        case "plugin_removed": return t("Plugin uninstalled", "插件已卸载")
+        case "failed": return t("Failed twice in a row", "连续两次没有成功")
         case "needs": return t("Does not go with this level", "和这一档配不上")
         case "misplaced": return t("Does not work with {model}", "不适用于 {model}", {model: modelName})
         }
@@ -221,13 +239,19 @@ Item {
     readonly property var cause: apply.piece || ({id: "", name: ""})
     // What a person named is not told outside this computer: a problem is open to everybody. `told`: for one.
     readonly property string ownWords: "LoRA (" + t("Added by you", "自己添加的") + ")"
+    function isBrought(id) { return /^plugin\//.test(id || "") }
     function isOwn(id) { return /^user\//.test(id || "") }
     function causeWords(told) {
-        var piece = told && isOwn(cause.id) ? ownWords : called(cause.name || ""), set = sets.filter(function(row) { return row.id === view.level })[0]
-        var said = {piece: piece, model: modelName, other: told && isOwn(apply.other_id) ? ownWords : called(apply.other || ""), kind: kindWords[(kindOf(apply.kind) || {}).id] || "", level: told && !setWords[view.level] ? "…" : nameOfSet(set || {id: view.level})}
+        var piece = told && isOwn(cause.id) ? ownWords : told && isBrought(cause.id) ? t("Plugin", "插件") : called(cause.name || ""), set = sets.filter(function(row) { return row.id === view.level })[0]
+        var said = {piece: piece, plugin: pluginOf(cause.id), model: modelName, other: told && isOwn(apply.other_id) ? ownWords : called(apply.other || ""), kind: kindWords[(kindOf(apply.kind) || {}).id] || "", level: told && !setWords[view.level] ? "…" : nameOfSet(set || {id: view.level})}
         switch (apply.reason) {
         case "unknown": case "unreadable": return t("This version of FreeVideo does not recognize one piece of this set", "当前版本不能识别这套加速里的一件")
         case "empty": if (said.kind) return t("No option for \"{kind}\" works on this computer", "这台电脑上没有可用的{kind}", said)
+            break
+        case "plugin_off": return told ? t("Plugin is off", "插件已关闭") : said.plugin ? t("{piece} comes from the plugin \"{plugin}\", which is off", "{piece} 来自插件“{plugin}”，插件已关闭", said) : t("The plugin that provides {piece} is off", "提供 {piece} 的插件已关闭", said)
+        case "plugin_stopped": return told ? t("Plugin cannot be used now", "插件现在不能使用") : said.plugin ? t("{piece} comes from the plugin \"{plugin}\", which cannot be used now", "{piece} 来自插件“{plugin}”，插件现在不能使用", said) : t("The plugin that provides {piece} cannot be used now", "提供 {piece} 的插件现在不能使用", said)
+        case "plugin_removed": return told ? t("Plugin uninstalled", "插件已卸载") : said.plugin ? t("{piece} comes from the plugin \"{plugin}\", which was uninstalled", "{piece} 来自插件“{plugin}”，插件已卸载", said) : t("The plugin that provides {piece} was uninstalled", "提供 {piece} 的插件已卸载", said)
+        case "failed": if (piece) return t("{piece} failed twice in a row and was turned off", "{piece} 连续两次没有成功，已停用", said)
             break
         case "lost_needs": case "needed": if (piece) return t("Another piece that {piece} needs is not in use", "{piece} 需要的另一件没有换上", said)
             break
@@ -252,12 +276,12 @@ Item {
         return piece ? t("{piece} cannot be used. The cause could not be confirmed", "{piece} 无法使用，未能确认原因", said)
                      : t("This set cannot be used. The cause could not be confirmed", "这套加速无法使用，未能确认原因")
     }
-    readonly property string nextStep: apply.state === "cannot" && ["mend", "restore"].indexOf(apply.next) >= 0 ? apply.next : "retry"
-    readonly property string nextWords: reading ? t("Checking…", "正在检查…") : nextStep === "mend" ? t("Use compatible options", "换成可用的") : nextStep === "restore" ? t("Restore default", "恢复默认") : t("Retry", "重试")
+    readonly property string nextStep: apply.state === "cannot" && ["mend", "restore", "plugin"].indexOf(apply.next) >= 0 ? apply.next : "retry"
+    readonly property string nextWords: reading ? t("Checking…", "正在检查…") : nextStep === "plugin" ? t("Turn on plugin", "开启插件") : nextStep === "mend" ? t("Use compatible options", "换成可用的") : nextStep === "restore" ? t("Restore default", "恢复默认") : t("Retry", "重试")
     // The report names the cause as the program has it, whatever was said of it above.
     readonly property string problemLine: apply.state === "cannot" ? unstopped(causeWords(true)) : apply.state === "lost" && isOwn(cause.id) ? t("The file of {piece} cannot be found", "{piece} 的文件找不到了", {piece: ownWords})
         : apply.state === "away" ? unstopped(apply.missing ? t("The folder \"{name}\" is missing", "文件夹“{name}”不在了", {name: "…"}) : win.diskProblem("disconnected", "…")) : line
-    readonly property string problemText: problemLine + "\n" + ["state=" + apply.state, "reason=" + (apply.reason || "-"), "piece=" + (cause.id || "-"), "level=" + (setWords[view.level] ? view.level : "own")].concat((apply.all || []).map(function(one) { return (one.id || "-") + "=" + one.why })).join(" ")
+    readonly property string problemText: problemLine + "\n" + ["state=" + apply.state, "reason=" + (apply.reason || "-"), "piece=" + (isBrought(cause.id) ? "plugin" : cause.id || "-"), "level=" + (setWords[view.level] ? view.level : "own")].concat((apply.all || []).map(function(one) { return (isBrought(one.id) ? "plugin" : one.id || "-") + "=" + one.why })).join(" ")
     readonly property string problemTitle: t("Speed page: {sentence}", "加速页：{sentence}", {sentence: problemLine})
     // What a link holds, and why a file of it cannot be used or a link could not be read.
     function newerWords(n) {
@@ -340,6 +364,17 @@ Item {
         found.forEach(function(one) { one.rows.sort(function(a, b) { return b.steps - a.steps }) })
         if (tab === "sampler") found.sort(function(a, b) { return rank(a) - rank(b) || a.at - b.at })
         return found.map(function(one) { return one.rows })
+    }
+    // Five rows of a kind are seen at once, and those after them open under "More"; one alone is not worth a fold. What is on, in use or
+    // the person's own is seen wherever it stands. While it is open the rows stay where they are: what is clicked there goes up among
+    // the others when it is closed again. The page in the browser does the same (view.ts foldOf).
+    property var unfolded: null             // {tab, kept}: the kind whose others are open, and what was seen as it was opened
+    function stays(row) { return row.own === true || row.used === true || row.here.length > 0 || row.id === wished || tower.some(function(one) { return one.id === row.id }) }
+    function foldOf(makers) {
+        var kept = unfolded && unfolded.tab === tab ? unfolded.kept : null
+        var seen = makers.map(function(rows, i) { return i < 5 || rows.some(function(row) { return kept ? kept.indexOf(row.id) >= 0 : page.stays(row) }) })
+        var rest = makers.filter(function(_, i) { return !seen[i] })
+        return rest.length < 2 ? {first: makers, rest: []} : {first: makers.filter(function(_, i) { return seen[i] }), rest: rest}
     }
     // Beside others with other steps, how long a video takes with it says more than by how much it is faster: by this computer's own videos made with it, else nothing.
     function lasts(row) {
@@ -449,7 +484,7 @@ Item {
     function rowsHave(id) { return (lists[tab] || []).some(function(row) { return row.id === id }) }
     function fetch() { if (ready && kind) accel.options(kind.id, false, spot ? [spot] : []) }
     // What nothing done here could make usable is no choice: it is listed only while it is on, and says why.
-    readonly property var never: ["kernel", "machine", "card_50", "not_installed", "not_offered"]
+    readonly property var never: ["kernel", "machine", "card_50", "not_installed", "not_offered", "plugin_off", "plugin_stopped", "plugin_removed"]
     function rowsOf(kind) { var rows = (lists[kind] || []).filter(function(row) { return row.can || row.here.length || never.indexOf(row.why) < 0 }); return rows.filter(function(row) { return row.can || row.here.length }).concat(rows.filter(function(row) { return !row.can && !row.here.length })) }
     Connections {
         target: accel
@@ -550,15 +585,23 @@ Item {
     readonly property color quietInk: page.tone.quiet
     readonly property color faintInk: page.tone.faint
     readonly property color offInk: page.tone.off            // all words of a piece that cannot be chosen: its reason reads as well as its name
-    readonly property var sets: ready ? view.sets : []
+    // A set of a plugin is in the row as soon as it is pressed; where a file of it is looked at first, that takes a moment.
+    property var taken: null                // {name, act}: the one pressed, until the page has done it
+    readonly property string arriving: !ready ? "" : view.taking ? view.taking : taken && view.acts < taken.act ? taken.name : ""
+    readonly property string arrivingId: "arriving"
+    readonly property var sets: !ready ? [] : arriving ? view.sets.concat([{id: arrivingId, name: arriving, own: true, can: true, changed: false, stopped: false}]) : view.sets
+    function chooseSet(row, name) {
+        if (row.level) { wear(row.level); return }
+        accel.wearSet(row.plugin, row.code, name); taken = {name: name, act: accel.asked()}
+    }
     readonly property var editing: { for (var i = 0; ready && i < sets.length; i++) if (sets[i].id === view.editing) return sets[i]; return null }
     // The quality levels: the five there are and the person's own. What is changed on the page is changed in the one that is open.
     readonly property string levelId: ready && view.level ? view.level : ""
     property string wishedLevel: ""        // the one just clicked is lit at once
-    readonly property string litLevel: wishedLevel || levelId
+    readonly property string litLevel: arriving ? arrivingId : wishedLevel || levelId
     onLevelIdChanged: if (levelId === wishedLevel || !(view.acts < accel.asked())) wishedLevel = ""
     Timer { id: unworn; interval: 2500; onTriggered: page.wishedLevel = "" }
-    function wear(id) { if (id !== litLevel) { wishedLevel = id; unworn.restart(); expect(ready && view.goes ? view.goes.levels[id] : null, id) } accel.wear(id) }
+    function wear(id) { if (id === arrivingId) return; if (id !== litLevel) { wishedLevel = id; unworn.restart(); expect(ready && view.goes ? view.goes.levels[id] : null, id) } accel.wear(id) }
     readonly property var level: { for (var i = 0; i < sets.length; i++) if (sets[i].id === levelId) return sets[i]; return null }
     function saveNew() { var own = page.sets.filter(function(row) { return row.own }).length; page.naming = {count: page.sets.length}; early.begin(); accel.save(t("Mine {n}", "我的 {n}", {n: own + 1})) }
     // The new level is in the row: its name goes on being typed there. Not in the middle of a character that is put together from several keys.
@@ -586,11 +629,12 @@ Item {
         property string path: ""
         property string tip: ""
         property bool filled: false
+        property bool held: false            // what it opens is open
         property real mark: 18
         implicitWidth: 36; implicitHeight: 36; padding: 0; hoverEnabled: true
         opacity: enabled ? 1 : .3
-        background: Rectangle { radius: height / 2; color: round.filled ? round.hovered ? page.tone.keyOver : page.tone.key : round.hovered && round.enabled ? page.tone.over : "transparent"; border.width: round.visualFocus ? 2 : 0; border.color: theme.accentHover }
-        contentItem: Item { AccelGlyph { anchors.centerIn: parent; path: round.path; size: round.mark; ink: round.hovered ? page.tone.bright : page.quietInk } }
+        background: Rectangle { radius: height / 2; color: round.filled ? round.hovered ? page.tone.keyOver : page.tone.key : (round.hovered || round.held) && round.enabled ? page.tone.over : "transparent"; border.width: round.visualFocus ? 2 : 0; border.color: theme.accentHover }
+        contentItem: Item { AccelGlyph { anchors.centerIn: parent; path: round.path; size: round.mark; ink: round.hovered || round.held ? page.tone.bright : page.quietInk } }
         Accessible.name: tip
         FToolTip { visible: round.hovered && round.tip !== "" && !win.dialogShown; text: round.tip }
     }
@@ -851,24 +895,31 @@ Item {
         // in sight in every width.
         FontMetrics { id: lowFont; font.family: backend.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
         readonly property real least: page.small && page.side > 0 ? ours.reduce(function(sum, row) { return sum + Math.ceil(lowFont.advanceWidth(page.nameOfSet(row))) }, 6) : 0       // from the width of the page alone, as the row's own depends on the answer
-        readonly property bool close: least > 6 && least + 20 * ours.length - 4 > page.side - 81
+        // The key of the plugins' sets is one more name, with an arrow, and with a line before it where none of the person's own stands there.
+        readonly property string plugins: page.brought.length ? t("Plugins", "插件") : ""
+        readonly property int pluginKey: plugins ? 1 : 0
+        readonly property int arrow: 18
+        readonly property int beside: pluginKey * (arrow + 4 + 13)
+        readonly property bool close: least > 6 && least + 20 * ours.length - 4 + (pluginKey ? Math.ceil(lowFont.advanceWidth(plugins)) + beside + 16 : 0) > page.side - 81
         // How wide the names are at their closest, whichever of them is the present one, and what is left beside them with both keys at their narrowest.
         FontMetrics { id: lowPlain; font.family: backend.fontFamily; font.pixelSize: 13 }
         readonly property real closest: ours.reduce(function(sum, row) { return sum + lowPlain.advanceWidth(page.nameOfSet(row)) }, 4 + 14 * ours.length)
                                         + ours.reduce(function(most, row) { var name = page.nameOfSet(row); return Math.max(most, lowFont.advanceWidth(name) - lowPlain.advanceWidth(name)) }, 0)
+                                        + (pluginKey ? lowPlain.advanceWidth(plugins) + beside + 12 : 0)
         readonly property real spare: page.side - 33 - closest
         readonly property bool folded: close && spare < -1
         readonly property bool packed: close && !folded
         readonly property int keySide: packed ? Math.min(36, 26 + Math.floor(Math.max(0, spare) / 2)) : 36
-        readonly property real foldRoom: page.side + 12 - 2 * 36
+        readonly property real foldRoom: page.side + 12 - 2 * 36 - (pluginKey ? lowFont.advanceWidth(plugins) + arrow + 2 * 11 + 13 : 0)
         readonly property int foldSize: ours.reduce(function(most, row) { return Math.max(most, nameFont.advanceWidth(page.nameOfSet(row))) }, 0) + 28 + 18 <= foldRoom ? 15 : 13
         readonly property int foldSide: foldSize === 15 ? 14 : 11
-        readonly property bool two: !folded && ours.length < page.sets.length && (packed || wide(page.sets) + 13 + 16 * page.sets.length > room)
+        readonly property bool two: !folded && ours.length < page.sets.length && (packed || wide(page.sets) + 13 + plug + 16 * (page.sets.length + pluginKey) > room)
         readonly property int shown: two ? ours.length : page.sets.length
-        readonly property real names: wide(two ? ours : page.sets) + (shown > ours.length ? 13 : 0)
-        readonly property bool worded: !page.small && names + 24 * shown + reset.implicitWidth - 36 <= room
-        readonly property int size: packed || page.small && names + 16 * shown > room ? 13 : 15          // the smallest window, long names
-        readonly property int side: packed ? 6 : names + 32 * shown + (page.small ? 0 : reset.implicitWidth - 36) <= room ? 16 : names + 24 * shown > room ? 8 : 12
+        readonly property real plug: pluginKey ? nameFont.advanceWidth(plugins) + beside : 0
+        readonly property real names: wide(two ? ours : page.sets) + (shown > ours.length ? 13 : 0) + plug
+        readonly property bool worded: !page.small && names + 24 * (shown + pluginKey) + reset.implicitWidth - 36 <= room
+        readonly property int size: packed || page.small && names + 16 * (shown + pluginKey) > room ? 13 : 15          // the smallest window, long names
+        readonly property int side: packed ? 6 : names + 32 * (shown + pluginKey) + (page.small ? 0 : reset.implicitWidth - 36) <= room ? 16 : names + 24 * (shown + pluginKey) > room ? 8 : 12
         LevelKey {
             id: present
             objectName: "accelLevel"; folded: true; visible: head.folded; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: wanted; Layout.maximumWidth: wanted
@@ -877,6 +928,23 @@ Item {
             at: { var id = page.renaming || page.levelId; for (var i = 0; i < page.sets.length; i++) if (page.sets[i].id === id) return i; return 0 }
         }
         Shelf { id: shelf; objectName: "accelShelf"; visible: !head.folded; Layout.fillWidth: true; Layout.preferredWidth: contentWidth; Layout.maximumWidth: contentWidth; Layout.preferredHeight: 42; Layout.leftMargin: -3; count: head.folded ? 0 : head.shown; gap: head.packed ? 2 : 4 }
+        Button {
+            id: plugs
+            objectName: "accelPlugins"
+            visible: head.pluginKey > 0
+            readonly property int side: head.folded ? 11 : head.side
+            readonly property int size: head.folded ? 13 : head.size
+            readonly property int edge: head.folded || head.shown > head.ours.length ? 0 : 13
+            implicitWidth: plugsName.implicitWidth + 2 * side + edge + head.arrow; implicitHeight: 36; leftPadding: side + edge; rightPadding: side + head.arrow; hoverEnabled: true
+            background: Item {
+                Rectangle { visible: plugs.edge > 0; x: 4; width: 1; height: 16; anchors.verticalCenter: parent.verticalCenter; color: page.tone.line }
+                Rectangle { anchors.fill: parent; anchors.leftMargin: plugs.edge; radius: 18; color: broughtList.visible ? page.tone.over : "transparent"; border.width: plugs.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                AccelGlyph { x: parent.width - plugs.side - width + 3; anchors.verticalCenter: parent.verticalCenter; size: 14; path: "M6 9l6 6 6-6"; ink: plugsName.color }
+            }
+            contentItem: FText { id: plugsName; text: head.plugins; wrapMode: Text.NoWrap; verticalAlignment: Text.AlignVCenter; font.pixelSize: plugs.size; font.weight: broughtList.visible ? Font.DemiBold : Font.Normal; color: plugs.hovered || broughtList.visible ? page.tone.bright : page.quietInk }
+            Accessible.role: Accessible.ButtonMenu; Accessible.name: head.plugins
+            onClicked: broughtList.opened ? broughtList.close() : broughtList.open()
+        }
         // Beside the names, and in sight however many there are.
         RoundKey { objectName: "accelSaveNew"; visible: page.levelId !== ""; implicitWidth: head.keySide; path: "M12 5v14M5 12h14"; mark: 16; tip: t("Save as a new level", "另存为一档"); onClicked: page.saveNew() }
         Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
@@ -891,7 +959,7 @@ Item {
         }
         RoundKey { objectName: "accelRestoreMark"; visible: !page.small && !head.worded && !!page.level && page.level.changed === true; path: page.restoreMark; tip: reset.text; onClicked: page.restoreLevel() }
         RoundKey { objectName: "accelUndo"; visible: !page.small; path: "M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3"; tip: t("Undo", "撤销"); enabled: page.ready && page.view.can_undo; onClicked: page.undo() }
-        RoundKey { id: more; objectName: "accelMore"; implicitWidth: head.keySide; path: "M5 12h.01M12 12h.01M19 12h.01"; tip: menu.opened ? "" : t("More", "更多"); Accessible.name: t("More", "更多"); onClicked: menu.opened ? menu.close() : menu.open() }
+        RoundKey { id: more; objectName: "accelMore"; held: menu.visible; implicitWidth: head.keySide; path: "M5 12h.01M12 12h.01M19 12h.01"; tip: menu.opened ? "" : t("More", "更多"); Accessible.name: t("More", "更多"); onClicked: menu.opened ? menu.close() : menu.open() }
     }
 
     readonly property string restoreMark: "M4 12a8 8 0 1 0 2.5-5.8M4 4v5h5"
@@ -947,6 +1015,62 @@ Item {
             Row1 { id: name; visible: !!page.own; path: "M4 20h4L19 9l-4-4L4 16z"; text: t("Rename", "改名"); onClicked: { menu.close(); page.renaming = page.own.id } }
             Row1 { visible: !!page.own; path: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"; text: t("Delete", "删除"); onClicked: { menu.close(); accel.remove(page.own.id); toast.say(t("Deleted", "已删除"), false, true) } }
             Row1 { id: whose; objectName: "accelMakers"; visible: page.makers.length > 0; path: "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M14.7 9.5a3.7 3.7 0 1 0 0 5"; text: t("Authors and licenses", "作者和许可证"); onClicked: { menu.close(); page.makersAsked("") } }
+        }
+    }
+
+    Popup {
+        id: broughtList
+        objectName: "accelBroughtList"
+        parent: plugs; x: plugs.edge; y: plugs.height + 6; padding: 6; focus: true; width: Math.min(280, page.width - 24)
+        onAboutToShow: x = Math.min(plugs.edge, page.width - 12 - width - plugs.mapToItem(page, 0, 0).x)        // the whole of it is in the window
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        background: Sheet { }
+        readonly property int most: 6           // in sight before it is scrolled, with half of the next
+        function headed(at) { return at === 0 || page.brought[at].plugin !== page.brought[at - 1].plugin }
+        function go(to) { var next = broughtRows.itemAt(to); if (next) next.key.forceActiveFocus(Qt.TabFocusReason) }
+        onOpened: { var first = broughtRows.itemAt(0); if (first) first.key.forceActiveFocus(Qt.PopupFocusReason) }
+        contentItem: Flickable {
+            id: broughtRoom
+            readonly property var next: broughtRows.count > broughtList.most ? broughtRows.itemAt(broughtList.most) : null
+            implicitHeight: Math.min(contentHeight, next ? next.y + next.key.y + 28 : contentHeight, page.height - head.y - head.height - 6 - 12 - 12)
+            contentHeight: broughtLines.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
+            ScrollBar.vertical: FScrollBar { }
+            Column {
+                id: broughtLines
+                width: parent.width
+                Repeater {
+                    id: broughtRows
+                    model: page.brought
+                    Column {
+                        id: one
+                        required property int index
+                        required property var modelData
+                        readonly property alias key: oneKey
+                        readonly property bool headed: broughtList.headed(index)
+                        readonly property string about: page.saidIn(modelData.note) || ""
+                        width: broughtLines.width
+                        Item { visible: one.headed && one.index > 0; width: 1; height: 6 }
+                        Rectangle { visible: one.headed && one.index > 0; width: parent.width; height: 1; color: page.tone.line }
+                        FText { objectName: "accelBroughtBy_" + one.index; visible: one.headed; height: 32; leftPadding: 14; rightPadding: 14; width: parent.width; verticalAlignment: Text.AlignVCenter; wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: 12; color: page.quietInk
+                            text: (page.saidIn(one.modelData.i18n, true) || {}).name || one.modelData.name }
+                        Button {
+                            id: oneKey
+                            objectName: "accelBrought_" + one.index
+                            width: parent.width; implicitHeight: 56; leftPadding: 14; rightPadding: 14; topPadding: 0; bottomPadding: 0; hoverEnabled: true
+                            text: page.saidIn(one.modelData.label) || ""
+                            background: Rectangle { radius: 10; color: oneKey.hovered || oneKey.visualFocus ? page.tone.entryOver : "transparent" }
+                            contentItem: Item { Column { spacing: 1; width: parent.width; anchors.verticalCenter: parent.verticalCenter
+                                FText { text: oneKey.text; width: parent.width; wrapMode: Text.NoWrap; elide: Text.ElideRight }
+                                FText { visible: text !== ""; text: one.about; width: parent.width; wrapMode: Text.NoWrap; elide: Text.ElideRight; font.pixelSize: 12; color: page.quietInk } } }
+                            Accessible.role: Accessible.MenuItem; Accessible.name: text; Accessible.description: one.about
+                            Keys.onDownPressed: broughtList.go(one.index + 1)
+                            Keys.onUpPressed: broughtList.go(one.index - 1)
+                            onActiveFocusChanged: if (activeFocus && broughtRoom.height > 0) broughtRoom.contentY = Math.max(0, Math.min(Math.max(broughtRoom.contentY, one.y + y + height - broughtRoom.height), one.y))      // its plugin's name too
+                            onClicked: { broughtList.close(); page.chooseSet(one.modelData, text) }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1081,7 +1205,7 @@ Item {
         // two rows and a half of more: nobody would know of the others.
         readonly property var fold: {
             if (!page.narrow || linkBox.open) return null
-            var count = cards.makers.length, own = boxed.filled ? boxed.implicitHeight : below.implicitHeight, all = below.implicitHeight
+            var count = cards.makers.length + (others.all.length ? 1 : 0) + others.makers.length, own = boxed.filled ? boxed.implicitHeight : below.implicitHeight, all = below.implicitHeight
             function fits(under, last) {
                 var room = under > 0 ? free - 8 - under : free
                 if (54 * count - 8 <= room) return {under: under, high: 46, list: room, joined: false, some: true}
@@ -1110,22 +1234,17 @@ Item {
                     Button {
                         id: tabKey
                         required property int index
-                        readonly property var modelData: page.tabKinds[index] || ({id: "", there: false})
+                        readonly property var modelData: page.tabKinds[index] || ({id: ""})
                         readonly property bool on: modelData.id === page.tab
                         objectName: "accelTab_" + modelData.id
                         implicitHeight: 38; padding: 0; hoverEnabled: true
                         width: tabRow.oneLine ? (tabRow.wide[index] || 0) + tabRow.spare : Math.floor(tabRow.width / 3)
                         background: Rectangle { radius: 11; color: tabKey.on ? page.tone.tabOn : "transparent"; border.width: tabKey.visualFocus ? 2 : 0; border.color: theme.accentHover }
                         contentItem: FText { text: page.kindWords[tabKey.modelData.id] || ""; wrapMode: Text.NoWrap; elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                            font.pixelSize: 14; font.weight: tabKey.on ? Font.DemiBold : Font.Normal; color: !tabKey.modelData.there ? page.offInk : tabKey.on || tabKey.hovered ? page.tone.bright : page.quietInk }
-                        readonly property string reason: modelData.there ? "" : modelData.id === "step_cache" && page.view.cache_steps
-                            ? !page.view.cache_waits.second ? t("Available from a first pass of {n} steps", "一采 {n} 步起可用", {n: page.view.cache_steps})
-                              : page.view.cache_waits.steps ? t("Available from a first pass of {n} steps, without a second pass", "一采 {n} 步起可用，且不做二采", {n: page.view.cache_steps})
-                              : t("Available without a second pass", "不做二采时可用") : t("Not together with {piece}", "不能和 {piece} 一起用", {piece: page.maker})
-                        Accessible.role: Accessible.PageTab; Accessible.name: page.kindWords[modelData.id] || ""; Accessible.checked: on; Accessible.description: reason
-                        FToolTip { visible: tabKey.reason !== "" && (tabKey.hovered || tabKey.visualFocus); text: tabKey.reason }
-                        onClicked: if (modelData.there) page.choose(modelData.id)
-                        function go(by) { for (var i = index + by; i >= 0 && i < page.tabKinds.length; i += by) if (page.tabKinds[i].there) { tabKeys.itemAt(i).forceActiveFocus(); page.choose(page.tabKinds[i].id); return } }
+                            font.pixelSize: 14; font.weight: tabKey.on ? Font.DemiBold : Font.Normal; color: tabKey.on || tabKey.hovered ? page.tone.bright : page.quietInk }
+                        Accessible.role: Accessible.PageTab; Accessible.name: page.kindWords[modelData.id] || ""; Accessible.checked: on
+                        onClicked: page.choose(modelData.id)
+                        function go(by) { var next = page.tabKinds[index + by]; if (next) { tabKeys.itemAt(index + by).forceActiveFocus(); page.choose(next.id) } }
                         Keys.onLeftPressed: go(-1)
                         Keys.onRightPressed: go(1)
                     }
@@ -1140,6 +1259,8 @@ Item {
             anchors.margins: 10; anchors.topMargin: 8; height: wardrobe.fold ? wardrobe.fold.list : wardrobe.free - wardrobe.under - 8; clip: true; contentHeight: wardrobe.joined ? tail.y + below.implicitHeight : inside.implicitHeight; boundsBehavior: Flickable.StopAtBounds; interactive: contentHeight > height
             ScrollBar.vertical: FScrollBar { }
             onMovementEnded: snap()
+            onContentYChanged: page.rolled = true
+            HoverHandler { onPointChanged: { var at = point.scenePosition; if (at.x !== page.pointed.x || at.y !== page.pointed.y) { page.pointed = at; page.rolled = false } } }
             function snap() {       // to whole rows, where one can be cut
                 var step = page.cardHigh + 8, at = Math.round(contentY / step) * step
                 if (wardrobe.fold && contentY <= Math.max(0, inside.implicitHeight - height)) contentY = at
@@ -1150,11 +1271,46 @@ Item {
                 Repeater {
                     id: cards
                     readonly property var rows: page.rowsOf(page.tab)
-                    readonly property var makers: page.makersOf(rows)
+                    readonly property var folded: page.foldOf(page.makersOf(rows))
+                    readonly property var makers: folded.first
                     model: makers.length
                     AccelCard {
                         required property int index
                         rows: cards.makers[index] || []; host: page; width: inside.width
+                    }
+                }
+                Button {
+                    id: rest
+                    objectName: "accelRest"
+                    readonly property bool open: !!page.unfolded && page.unfolded.tab === page.tab
+                    visible: others.all.length > 0; width: inside.width; implicitHeight: page.cardHigh; leftPadding: 14; rightPadding: 14; hoverEnabled: true
+                    text: open ? t("More", "更多") : t("More ({n})", "更多（{n}）", {n: others.all.length})
+                    // Two of the others are in sight as soon as they are there, and the list goes back to where it was with them; one that was put
+                    // on among them stays in sight instead.
+                    onClicked: {
+                        if (!open) { page.unfolded = {tab: page.tab, kept: cards.rows.filter(page.stays).map(function(row) { return row.id }), top: scroll.contentY}; Qt.callLater(showTwo); return }
+                        var was = page.unfolded, grew = cards.rows.some(function(row) { return page.stays(row) && was.kept.indexOf(row.id) < 0 })
+                        page.unfolded = null
+                        if (grew) settled.restart(); else { inside.forceLayout(); page.glideTo(was.top) }
+                    }
+                    function showTwo() {        // its own row stays in sight above them
+                        inside.forceLayout()
+                        var step = page.cardHigh + inside.spacing, end = y + 3 * step - inside.spacing + (others.all.length > 2 && !wardrobe.fold ? 24 : 0)
+                        if (end > scroll.contentY + scroll.height) page.glideTo(Math.min(y, Math.ceil((end - scroll.height) / step) * step))
+                    }
+                    background: Rectangle { radius: 14; color: rest.hovered ? page.tone.pieceOver : page.cardInk; border.width: rest.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                    contentItem: Item {
+                        FText { id: restWords; objectName: "accelRestWords"; anchors.verticalCenter: parent.verticalCenter; text: rest.text; wrapMode: Text.NoWrap; font.pixelSize: 15; font.weight: Font.DemiBold; lineHeight: 1 }
+                        AccelGlyph { beside: restWords; x: parent.width - width; y: restWords.y + line; size: 16; path: "M6 9l6 6 6-6"; ink: page.quietInk; rotation: rest.open ? 180 : 0 } }
+                }
+                Repeater {
+                    id: others
+                    readonly property var all: cards.folded.rest
+                    readonly property var makers: rest.open ? all : []
+                    model: makers.length
+                    AccelCard {
+                        required property int index
+                        rows: others.makers[index] || []; host: page; width: inside.width
                     }
                 }
             }
@@ -1292,6 +1448,30 @@ Item {
                                     Choices { id: picks; objectName: "accelCountPicks"; tight: counts.columns < 2 || line.size; visible: line.modelData.type === "choice"; enabled: line.modelData.still !== true; opacity: enabled ? 1 : .45; rows: visible ? line.modelData.choices.slice().sort(function(a, b) { return b - a }).map(function(value) { return {id: value, text: line.size && line.modelData.sizes && line.modelData.sizes[value] ? line.modelData.sizes[value].join("×") : value + "×"} }) : []; value: line.modelData.value; onWanted: function(value) { line.tell(value) } }
                                 }
                             }
+                        }
+                        GridLayout {      // as the count rows: the name beside its list, and under it whose it is or that its plugin went
+                            id: samplerLine
+                            objectName: "accelSampler"
+                            readonly property string value: page.samplers && page.samplers.value || ""
+                            readonly property string say: !value ? "" : page.goneWord(value) || (page.pluginOf(value) ? t("From the plugin \"{plugin}\"", "来自插件“{plugin}”", {plugin: page.pluginOf(value)}) : "")
+                            readonly property var ids: [""].concat(page.samplers ? page.samplers.choices.map(function(one) { return one.id }) : [])
+                            visible: page.tab === "sampler" && !!page.samplers && !!page.chosen && page.chosen.kind === "sampler"
+                            Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 2
+                            FText { objectName: "accelSamplerName"; text: t("Sampler", "采样器"); color: page.quietInk; Layout.fillWidth: true; wrapMode: Text.NoWrap; font.pixelSize: page.small ? 12 : 13 }
+                            FComboBox {
+                                id: samplerPicks; objectName: "accelSamplerPicks"; Layout.preferredWidth: page.small ? 120 : 160
+                                model: [t("Default", "默认")].concat(page.samplers ? page.samplers.choices.map(function(one, _, all) { return all.filter(function(other) { return other.name === one.name }).length > 1 ? one.name + " · " + page.pluginOf(one.id) : one.name }) : [])
+                                // A list made anew, as in another language, goes back to its first line: what is on is said again.
+                                readonly property int on: Math.max(0, samplerLine.ids.indexOf(samplerLine.value))
+                                function keep() { currentIndex = on }
+                                onOnChanged: keep(); onModelChanged: keep(); Component.onCompleted: keep()
+                                Connections { target: page; function onViewChanged() { samplerPicks.keep() } }
+                                implicitHeight: page.small ? 32 : 36; font.pixelSize: page.small ? 12 : 13
+                                background: Rectangle { radius: height / 2; color: samplerPicks.hovered ? page.tone.pieceOver : page.tone.well; border.width: samplerPicks.visualFocus ? 2 : 0; border.color: theme.accentHover }
+                                Accessible.name: t("Sampler", "采样器")
+                                onActivated: function(index) { var id = samplerLine.ids[index]; if (id === samplerLine.value) return; if (id) accel.put("step_rule", id); else accel.take("step_rule", samplerLine.value) }
+                            }
+                            FText { objectName: "accelSamplerSay"; visible: text !== ""; text: samplerLine.say; Layout.columnSpan: 2; Layout.fillWidth: true; font.pixelSize: 12; color: page.quietInk }
                         }
                     }
                 }
@@ -1464,9 +1644,15 @@ Item {
         if (y + shownCard.height > scroll.contentY + scroll.height) to = Math.min(most, y + shownCard.height - scroll.height)
         else if (y < scroll.contentY) to = Math.max(0, y)
         litStart = y; litEnd = y + shownCard.height
+        glideTo(to, !slowly)
+    }
+    property bool rolled: false            // the list went along under the pointer: what has come there says nothing of itself until the pointer moves
+    property point pointed: Qt.point(-1, -1)
+    function glideTo(top, atOnce) {
+        var to = Math.max(0, Math.min(top, scroll.contentHeight - scroll.height))
         if (glide.running && glide.to === to || Math.abs(to - scroll.contentY) < 1) return
         glide.stop()
-        if (slowly) { glide.to = to; glide.start() } else scroll.contentY = to
+        if (atOnce || calm) scroll.contentY = to; else { glide.to = to; glide.start() }
     }
     property real litStart: -1             // where the chosen row lies in the list
     property real litEnd: -1
@@ -1592,7 +1778,7 @@ Item {
         }
         Column {
             id: right
-            readonly property bool helped: page.useless || page.ready && page.apply.state === "lost" && page.line !== ""
+            readonly property bool helped: page.useless && ["plugin_off", "plugin_stopped", "plugin_removed"].indexOf(page.apply.reason) < 0 || page.ready && page.apply.state === "lost" && page.line !== ""
             readonly property bool under: helped && (page.narrow || said.implicitWidth + 22 + 12 + help.implicitWidth > width)       // the keys on a line of their own
             anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 8; width: page.narrow ? parent.width : Math.max(keys.implicitWidth, parent.width - (eta.visible ? eta.implicitWidth : 0) - 24)
             Column {
@@ -1675,7 +1861,7 @@ Item {
                     HoverHandler { id: over }
                     FToolTip { visible: go.waits && over.hovered && !win.dialogShown; text: page.checkWords }
                     Accessible.description: page.useless ? page.line : ""
-                    onClicked: { if (!page.installed) page.installAsked(); else if (page.useless) { if (page.nextStep === "retry") accel.check(); else accel.mend() } else if (page.apply.state === "lost") page.addAgain(); else { page.asked = !page.making; page.waiting = page.making && page.apply.state === "ready"; accel.use() } }
+                    onClicked: { if (!page.installed) page.installAsked(); else if (page.useless) { if (page.nextStep === "plugin") accel.turnOn(page.view.plugins[page.cause.id].plugin); else if (page.nextStep === "retry") accel.check(); else accel.mend() } else if (page.apply.state === "lost") page.addAgain(); else { page.asked = !page.making; page.waiting = page.making && page.apply.state === "ready"; accel.use() } }
                     background: Rectangle {
                         radius: 22; color: page.installed && page.apply.state === "same" ? "transparent" : page.apply.state === "downloading" ? page.tone.load : page.apply.state === "changing" ? page.tone.loaded : go.hovered ? page.tone.goOver : theme.accent
                         border.width: go.visualFocus ? 2 : page.waiting && page.apply.state === "same" ? 1.5 : 0; border.color: theme.accentHover
@@ -1781,7 +1967,7 @@ Item {
         Timer { id: reads; interval: 120; onTriggered: accel.tryCode(code.text) }
         contentItem: ColumnLayout {
             spacing: 16
-            FText { text: t("Paste a share code", "粘贴分享码"); font.pixelSize: theme.section; font.weight: Font.DemiBold }
+            FText { objectName: "accelCodeTitle"; Layout.fillWidth: true; text: t("Paste a share code", "粘贴分享码"); font.pixelSize: theme.section; font.weight: Font.DemiBold; wrapMode: Text.NoWrap; elide: Text.ElideRight }
             FField { id: code; objectName: "accelCode"; Layout.fillWidth: true; implicitHeight: 46; placeholderText: "FV-"; onTextChanged: { pasting.wrong = ""; pasting.hurried = false; if (pasting.opened) reads.restart() } onAccepted: pasting.put()
                 Keys.onDownPressed: { for (var i = 0; i < pieces.count; i++) if (pieces.itemAt(i).enabled) { pieces.itemAt(i).forceActiveFocus(Qt.TabFocusReason); return } } }
             FText { id: wrongWords; objectName: "accelCodeWrong"; visible: text !== ""; text: pasting.wrong; Layout.fillWidth: true; Layout.topMargin: -8; font.pixelSize: 13; color: theme.danger; Accessible.role: Accessible.AlertMessage; Accessible.name: text }
@@ -1856,7 +2042,7 @@ Item {
                                 FText { id: absentName; x: 46; width: Math.min(implicitWidth, parent.width * .42); anchors.verticalCenter: parent.verticalCenter; wrapMode: Text.NoWrap; elide: Text.ElideRight; color: page.quietInk
                                     text: absent.row.name || (absent.kind ? page.kindWords[absent.kind.id] : t("Unknown", "认不出的配件")) }
                                 FText { id: absentWhy; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; width: Math.min(implicitWidth, parent.width - 58 - absentName.width - 10); horizontalAlignment: Text.AlignRight; font.pixelSize: 13; color: page.quietInk
-                                    text: absent.row.waits ? t("Reading the link…", "正在读取…") : absent.row.why ? page.linkWhy(absent.row.why) : t("Not included; yours is kept", "未包含，沿用现在的") }
+                                    text: absent.row.waits ? t("Reading the link…", "正在读取…") : absent.row.plugin ? t("Needs the plugin \"{plugin}\"", "需要插件“{plugin}”", {plugin: absent.row.plugin.name}) : absent.row.why ? page.linkWhy(absent.row.why) : t("Not included; yours is kept", "未包含，沿用现在的") }
                                 Accessible.role: Accessible.StaticText; Accessible.name: words
                             }
                         }

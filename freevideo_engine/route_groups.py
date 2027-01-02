@@ -35,6 +35,7 @@ GROUPS = (
     ('model_routes', False),  # one table, one queue and one set of actions for every model
     ('env_clean', False),  # the health check: what on this computer slows generation now
     ('speed_routes', False),  # the Generation speed page: a run against the earlier ones of its kind
+    ('private_routes', False),  # the private folder
     ('keep_awake', False),  # the computer does not sleep by itself while there is work
     ('idle_release', False),  # loaded models go after the idle time the person chose; asks keep_awake what is work
     ('comfy_metadata', True),  # earlier videos given their workflow (the Studio's offer)
@@ -44,6 +45,7 @@ GROUPS = (
     ('plugin_routes', False),  # answers only while plugins are open (plugin_routes.enabled)
     # /prompt, /queue, /history and /interrupt, under the names ComfyUI gave them.
     ('engine_prompt', False),
+    ('later', False),  # videos asked for while the model is still coming (after comfy_setup, comfy_chain and engine_prompt)
     # The canvas and what builds on it, in this order: each later group adds to the canvas routes and does nothing
     # without them.
     ('canvas_routes', False),
@@ -52,6 +54,7 @@ GROUPS = (
     # A creation found on the canvases, a sequence opened in Edit, the rail's shelves, a production as a canvas.
     ('canvas_bridge', False),
     ('canvas_script_routes', False),  # script cards: breakdown into shots, episodes
+    ('speech_queue', False),  # a sound card's text read aloud, waiting its turn
     # After the canvas groups (it does nothing without them; keep it below canvas_routes, canvas_objects and
     # canvas_script_routes when they join this list): old videos dropped on the canvas.
     ('canvas_legacy', False),
@@ -60,11 +63,12 @@ GROUPS = (
 )
 OPTIONAL = {'comfy_chain': 'Chain routes', 'image_gen.service': 'Image generation routes', 'dubbing.service': 'Dubbing routes',
             'agent.routes': 'Agent routes',
-            'program_routes': 'Routes for programs on other computers', 'recipe_routes': 'Recipe routes', 'plugin_routes': 'Plugin routes', 'engine_prompt': 'Prompt routes',
+            'program_routes': 'Routes for programs on other computers', 'recipe_routes': 'Recipe routes', 'plugin_routes': 'Plugin routes', 'engine_prompt': 'Prompt routes', 'later': 'Routes for videos that wait for the model',
             'canvas_routes': 'Canvas routes', 'canvas_proposals_routes': 'Canvas assistant routes', 'canvas_objects': 'Canvas runs',
-            'canvas_bridge': 'Canvas bridge routes', 'canvas_script_routes': 'Script routes', 'canvas_legacy': 'Old-user canvas routes', 'app_serve': 'App page routes', 'model_routes': 'Model table routes',
+            'canvas_bridge': 'Canvas bridge routes', 'canvas_script_routes': 'Script routes', 'speech_queue': 'Canvas speech routes', 'canvas_legacy': 'Old-user canvas routes', 'app_serve': 'App page routes', 'model_routes': 'Model table routes',
             'env_clean': 'Health check routes', 'keep_awake': 'Keeping the computer awake', 'idle_release': 'Letting idle models go',
-            'speed_routes': 'Generation speed routes', 'skill_store': 'Writing style routes'}
+            'speed_routes': 'Generation speed routes', 'skill_store': 'Writing style routes',
+            'private_routes': 'Private folder routes'}
 
 
 def register(package):

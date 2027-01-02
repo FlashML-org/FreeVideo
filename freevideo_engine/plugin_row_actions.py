@@ -31,9 +31,12 @@ from .disk_space import ran_out
 PREVIOUS = '.previous'          # <root>/.previous/<folder>: the version an update or a restore replaced
 STAGING = '.staging'
 LATEST = '.latest_versions.json'
-LATEST_EVERY = 6 * 3600
-RETRY_AFTER = 30 * 60
-LOOK_EVERY = 60                 # seconds: the plugins page asks as it opens (look_now)
+LATEST_EVERY = 290              # seconds: plugin_stop comes by every 300
+RETRY_AFTER = 290
+LOOK_EVERY = 60                 # the plugins page asks as it opens (look_now)
+ONE_EVERY = 30                  # the page asks for the one that is in use: its own page, its card on the canvas
+ASK_SECONDS = 18                # what is asked for by a page has an answer by then, whole or not
+DIRECT_AT_MOST = 20             # repositories asked at each of the looks in between, in turn
 PENDING = '.delete_at_start.json'
 EARLIER = 'previous_source'     # in the state: where the version in .previous came from, when not from where this one did
 DOWNLOADED = '.downloads_to_delete.json'      # plugins whose downloaded models were in use when they were uninstalled
@@ -174,14 +177,15 @@ def uninstall(plugin_id, *, busy=lambda: False):
                     full = True     # no room even for that: it goes all the same, and what is written of it once its files are gone
                     plugin_host.apply_now(plugin_id, False)
                 _forget(plugin_id)
+                _keep_gone(plugin_id, manifest)
 
-                def gone():
+                def let_go():
                     if not full:
                         with contextlib.suppress(OSError) if own else contextlib.nullcontext():     # its own: the next start does it
                             _forget_source(plugin_id)
                     _unmark(folder)         # a mark still there would bring the version before back at the next start
                 try:
-                    _remove(folder, then=gone, to=aside)
+                    _remove(folder, then=let_go, to=aside)
                 except OSError:
                     # In use (Windows): it is off already, and its folder is removed at the next start. Done, for the person.
                     _delete_at_start(folder)
@@ -860,7 +864,7 @@ def _update(plugin_id, *, busy=lambda: False, allowed=frozenset(), wanted=None):
                 from . import plugin_github
                 answer = plugin_github.update(plugin_id, folder, current, source, allowed=allowed, busy=busy)
                 if answer['ok']:
-                    _find_out(lambda value: (value.get('addresses') or {}).pop(plugin_id, None))
+                    _forget_found(plugin_id)
                 return answer
             entry, row = plugin_install._chosen(entries, plugin_id)
             newest = row['version']
@@ -880,7 +884,7 @@ def _update(plugin_id, *, busy=lambda: False, allowed=frozenset(), wanted=None):
             data = plugin_install._checked_archive(plugin_id, row)
             shutil.rmtree(work, ignore_errors=True)
             plugin_install._unpack(data, work / name)
-            manifest = plugin_host.read_manifest(work / name)
+            manifest = plugin_host.read_manifest(work / name, ours=True)       # the signed list's, as when it was put in
             plugin_install._same(manifest, plugin_id, row)
             plugin_install._fits(work / name)
             more = _asks_more(entry, folder, have, row, work / name)
@@ -964,7 +968,7 @@ def _latest_path():
 
 
 def _found_out():
-    """What was last found out: {at, failed_at?, versions, left?}; {} when nothing was."""
+    """What was last found out: {at, failed_at?, versions, left?, gone?}; {} when nothing was."""
     try:
         value = json.loads(_latest_path().read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -981,6 +985,11 @@ def _find_out(change):
             plugin_host.keep(LATEST, value)
     except OSError:
         pass
+
+
+def _forget_found(plugin_id):
+    """What the repository of a plugin had as last asked no longer holds of the version here."""
+    _find_out(lambda value: (value.get('addresses') or {}).pop(plugin_id, None))
 
 
 def latest():
@@ -1001,14 +1010,30 @@ def _keep_left(plugin_id, version):
         _find_out(lambda value: value.update(left=dict({i: v for i, v in left().items() if i != plugin_id}, **({plugin_id: version} if version else {}))))
 
 
+GONE = 200      # the latest uninstalled ones kept
+
+
+def gone():
+    """{id: {name, url?}}: the plugins uninstalled here, for the cards a canvas still has of them; `url`: the GitHub address one came from."""
+    value = _found_out().get('gone')
+    return {i: row for i, row in value.items() if isinstance(row, dict)} if isinstance(value, dict) else {}
+
+
+def _keep_gone(plugin_id, manifest):
+    url = _source_of(plugin_id).get('url')
+    row = dict(name=str(manifest.get('name') or plugin_id)[:80], **(dict(url=url) if isinstance(url, str) else {}))
+    _find_out(lambda value: value.update(gone=dict([(i, r) for i, r in gone().items() if i != plugin_id][1 - GONE:], **{plugin_id: row})))
+
+
 def _note_failed_ask():
     _find_out(lambda value: value.update(failed_at=int(time.time())))
 
 
-def _remember_latest(found, *, at=None):
+def _remember_latest(found, *, at=None, absent=()):
+    """absent: asked for and not in the list (any more): their own repository says what is newer again."""
     def change(value):
         value.pop('failed_at', None)
-        value.update(at=at if at is not None else int(time.time()), versions=dict(latest(), **found))
+        value.update(at=at if at is not None else int(time.time()), versions=dict({i: v for i, v in latest().items() if i not in absent}, **found))
     _find_out(change)
 
 
@@ -1039,7 +1064,7 @@ def update_version(plugin_id, installed):
     """A newer version than `installed` in the registry, or in the repository it was installed from, as last found out; else None."""
     from . import plugin_registry, plugin_stop
     found = (_found_out().get('addresses') or {}).get(plugin_id)
-    if isinstance(found, dict):
+    if isinstance(found, dict) and plugin_id not in latest():       # listed since: the list says what is newer, and gives it (_update)
         source = _source_of(plugin_id)
         if source.get('kind') == 'github' and plugin_stop.github_open():
             return _said(installed, found, source)
@@ -1052,84 +1077,116 @@ def update_version(plugin_id, installed):
     return None
 
 
-_refreshing = threading.Event()
+_asking = threading.Lock()      # one look at a time
+_asked = {}     # {(the plugins folder, id): when its own repository was last asked, monotonic}
 
 
-def _look_at_addresses(ids, listed):
-    """{id: {commit, version}} of those that came from an address and are not in the plugin list, each asked of its own repository. One
-    that gives no answer is left out: what was known of it stays."""
-    from concurrent.futures import ThreadPoolExecutor
+def _look_at_addresses(ids, listed, until, *, by_hand=False, most=None, together=6):
+    """({id: {commit, version}}, [id that gave no answer]) of those that came from an address and are not in the plugin list, each asked of
+    its own repository, those not asked for longest first. What was known of one without an answer stays."""
+    from concurrent.futures import ThreadPoolExecutor, wait
     from . import plugin_dev, plugin_github, plugin_install, plugin_stop
-    asked = {}
+    home, asked = str(plugin_host.root()), {}
     for plugin_id in ids if plugin_stop.github_open() else ():
         source, folder = _source_of(plugin_id), plugin_host.folder_of(plugin_id)
         if source.get('kind') == 'github' and plugin_id not in listed and folder is not None and not plugin_dev.made_here(folder):
             asked[plugin_id] = source
-
-    def look(source):
-        try:
-            return plugin_github.newest(source)
-        except plugin_install.Refused:
-            return None
     if not asked:
-        return {}
-    with ThreadPoolExecutor(6, thread_name_prefix='plugin-addresses') as pool:
-        return {plugin_id: found for plugin_id, found in zip(asked, pool.map(look, asked.values())) if found}
+        return {}, []
+    due = sorted(asked, key=lambda one: _asked.get((home, one), float('-inf')))[:most]
+    found = {}
+
+    def look(plugin_id):
+        if by_hand or not plugin_install.paused_by('https://github.com/'):
+            _asked[home, plugin_id] = time.monotonic()
+            found[plugin_id] = plugin_github.newest(asked[plugin_id])
+    pool = ThreadPoolExecutor(together, thread_name_prefix='plugin-addresses')
+    try:
+        wait([pool.submit(look, one) for one in due], timeout=max(0, until - time.monotonic()))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    found = dict(found)
+    return found, [one for one in due if one not in found]
 
 
-def look_now(ids):
-    """The plugins page was opened: what is newer now, asked at once unless that was done a moment ago. Whether something else is known than before."""
+def _ask(ids, *, whole, by_hand=False, most=None, together=6, seconds=ASK_SECONDS):
+    """Asks now what is newer for `ids` (`whole`: these are all that are installed): the list, then the repositories of those not in it.
+    [id that gave no answer]; nothing is raised, and what was known of those stays. The caller has _asking."""
+    from . import plugin_install
+    home, entries, failed, until = plugin_host.root(), {}, [], time.monotonic() + seconds   # written only into the plugins folder it was asked for
+    try:
+        entries = plugin_install._within(seconds, lambda _until: plugin_install.index(list(ids), by_itself=not by_hand))
+        found = {}
+        for plugin_id in ids:
+            try:
+                _, row = plugin_install._chosen(entries, plugin_id)
+                found[plugin_id] = row['version']
+            except plugin_install.Refused:
+                continue
+        if plugin_host.root() == home:
+            _remember_latest(found, absent=[i for i in ids if i not in entries], at=None if whole else _found_out().get('at') or 0)
+    except Exception:   # noqa: BLE001 - no index, no network: no update shown, asked again later
+        failed += [one for one in ids if _source_of(one).get('kind') != 'github']
+        if plugin_host.root() == home and whole:
+            _note_failed_ask()
+    try:
+        there, silent = _look_at_addresses(ids, entries, until, by_hand=by_hand, most=most, together=together)
+        failed += silent
+        if there and plugin_host.root() == home:
+            _find_out(lambda value: value.update(addresses={**{i: v for i, v in (value.get('addresses') or {}).items() if i in ids or not whole}, **there}))
+    except Exception:   # noqa: BLE001 - as above
+        pass
+    return failed
+
+
+def look_now(ids, only=None, *, by_hand=False):
+    """{changed, failed?}: what is newer now of the installed `ids`, or of those named in `only`, asked at once, unless that was done a
+    moment ago and the person did not press a key for it. changed: something else is known than before; failed: one gave no answer."""
+    wanted = [one for one in ids if only is None or one in only]
+
     def known():
         value = _found_out()
         return value.get('versions'), value.get('addresses')
-    before = known()
-    thread = refresh_latest(ids, every=LOOK_EVERY)
-    if thread is not None:
-        thread.join(40)
-    return known() != before
 
-
-def refresh_latest(ids, *, force=False, every=None):
-    """On a thread of its own, at most every LATEST_EVERY seconds (`every`: another number, after a failure too): ask the signed index for
-    the newest version of each installed plugin of the person's, and the repository of each that was installed from its address. Any
-    failure is silent (the list then shows no update)."""
+    def just_asked():
+        if by_hand:
+            return False
+        if only is None:
+            value = _found_out()
+            return time.time() - max(value.get('at') or 0, value.get('failed_at') or 0) < LOOK_EVERY
+        return all(time.monotonic() - _looked.get((home, one), float('-inf')) < ONE_EVERY for one in wanted)
+    home, before, until = str(plugin_host.root()), known(), time.monotonic() + ASK_SECONDS
+    if not wanted or just_asked():
+        return dict(changed=False)
+    if not _asking.acquire(timeout=ASK_SECONDS * .75):
+        return dict(changed=False, failed=True)
     try:
-        data = json.loads(_latest_path().read_text(encoding='utf-8'))
-        age = time.time() - data.get('at', 0)
-        failed_ago = time.time() - data.get('failed_at', 0)
-    except (OSError, ValueError, AttributeError):
-        age, failed_ago = LATEST_EVERY + 1, LATEST_EVERY + 1
-    # A failed ask (offline, no index) is tried again only after RETRY_AFTER; a good one after LATEST_EVERY.
-    if (not force and (age < (every or LATEST_EVERY) or failed_ago < (every or RETRY_AFTER))) or not ids or _refreshing.is_set():
+        failed = [] if just_asked() else _ask(wanted, whole=only is None, by_hand=by_hand, seconds=until - time.monotonic())      # perhaps the look that was waited for
+        _looked.update({(home, one): time.monotonic() for one in wanted})
+    finally:
+        _asking.release()
+    return dict(changed=known() != before, **(dict(failed=True) if failed else {}))
+
+
+_looked = {}    # {(the plugins folder, id): when it was last asked for, monotonic}
+
+
+def refresh_latest(ids, *, force=False):
+    """On a thread of its own, at most every LATEST_EVERY seconds, RETRY_AFTER after a failure: what is newer of everything installed.
+    While FreeVideo runs, plugin_stop asks for it again and again. Any failure is silent (the list then shows no update)."""
+    value = _found_out()
+    try:
+        age, failed_ago = time.time() - value.get('at', 0), time.time() - value.get('failed_at', 0)
+    except TypeError:
+        age = failed_ago = LATEST_EVERY + 1
+    if (not force and (age < LATEST_EVERY or failed_ago < RETRY_AFTER)) or not ids or not _asking.acquire(blocking=False):
         return None
-    _refreshing.set()
-    home = plugin_host.root()   # written only into the plugins folder it was asked for (it can change: tests)
 
     def work():
-        entries = {}
         try:
-            from . import plugin_install
-            entries = plugin_install.index(list(ids))
-            found = {}
-            for plugin_id in ids:
-                try:
-                    _, row = plugin_install._chosen(entries, plugin_id)
-                    found[plugin_id] = row['version']
-                except plugin_install.Refused:
-                    continue
-            if plugin_host.root() == home:
-                _remember_latest(found)
-        except Exception:   # noqa: BLE001 - no index, no network: no update shown, asked again later
-            if plugin_host.root() == home:
-                _note_failed_ask()
-        try:
-            there = _look_at_addresses(ids, entries)
-            if there and plugin_host.root() == home:
-                _find_out(lambda value: value.update(addresses={**{i: v for i, v in (value.get('addresses') or {}).items() if i in ids}, **there}))
-        except Exception:   # noqa: BLE001 - as above
-            pass
+            _ask(ids, whole=True, most=DIRECT_AT_MOST, together=2, seconds=ASK_SECONDS * .7)
         finally:
-            _refreshing.clear()
+            _asking.release()
     thread = threading.Thread(target=work, name='plugin-latest', daemon=True)
     thread.start()
     return thread

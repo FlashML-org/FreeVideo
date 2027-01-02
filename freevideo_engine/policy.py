@@ -1342,7 +1342,7 @@ def _choose_with_step_cache(hardware: Hardware, *, canvas=None, stage='generatio
         plain = canvas if canvas is None or 'step_cache' not in canvas else {
             key: value for key, value in canvas.items() if key != 'step_cache'}
         return _choose(hardware, canvas=plain, stage=stage, **options)
-    if wanted not in STEP_CACHES:
+    if not tiers.step_cache_known(wanted):
         raise ValueError('Step cache must be one of ' + ', '.join(STEP_CACHES))
     from dataclasses import replace
     plain = {key: value for key, value in canvas.items() if key != 'step_cache'}

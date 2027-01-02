@@ -449,12 +449,14 @@ def register(server=None, *, path=None, held_dir=None):
     @routes.post(PREFIX + '/objects/missing')
     @guarded(True)
     async def gone(request, body):
-        # Which of what a saved workflow names (its media) are not there any more, asked before its cards are put down.
+        # Which of what a saved workflow names (its media) are not there any more, asked before its cards are put down; and how the
+        # others look, so that a card is drawn with its picture from the first moment.
         refs = body.get('refs')
         if not isinstance(refs, list) or len(refs) > MOST_REFS or not all(isinstance(ref, str) for ref in refs):
             raise CanvasError('invalid', 'Send the references as a list.')
         views = await asyncio.to_thread(canvases.resolve, sorted(set(refs))) if refs else {}
-        return reply(dict(missing=[ref for ref in refs if ((views or {}).get(ref) or {}).get('state') == 'missing']))
+        gone = [ref for ref in refs if ((views or {}).get(ref) or {}).get('state') == 'missing']
+        return reply(dict(missing=gone, views={ref: view for ref, view in (views or {}).items() if view and ref not in gone}))
 
     @routes.get(PREFIX + '/canvases/{id}/history')
     @guarded(False)
@@ -544,6 +546,9 @@ def register(server=None, *, path=None, held_dir=None):
             joins = getattr(getattr(canvases, 'ops', None), 'joins', None)
             if joins is not None:
                 await asyncio.gather(*(ws.send_json(row) for row in joins.under_way(canvas)))
+            people = getattr(server, '_freevideo_canvas_script', None)
+            if people is not None:      # the library may have got cards for the people of its shots since
+                await asyncio.to_thread(people.opened, canvas, page)
             async for message in ws:
                 if message.type == WSMsgType.TEXT and message.data == 'ping':
                     await ws.send_str('{"type":"pong"}')

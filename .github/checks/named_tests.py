@@ -1,6 +1,7 @@
 """Named tests of the source's own files, on the system they are for. One that is skipped, or not there, is not green.
 
     python named_tests.py <source> <folder with the test files> <module.Class.test> ..."""
+import faulthandler
 from pathlib import Path
 import shutil
 import sys
@@ -14,6 +15,7 @@ def main():
     for path in files.glob('*.py'):
         shutil.copyfile(path, tests / path.name)
     sys.path.insert(0, str(source))
+    faulthandler.dump_traceback_later(480, exit=True)       # one that waits for ever says where
     bad = [] if names else ['no test was named']
     for name in names:
         result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.' + name))

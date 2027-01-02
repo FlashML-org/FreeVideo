@@ -12,6 +12,7 @@ import weakref
 import torch
 from . import shared_reading
 from .residual import _locked_block_may_be_small, locked_empty, locked_plane
+from .room.stays import leaving, staying
 
 
 def cpu_weights(layer):
@@ -623,6 +624,7 @@ class LayerOffloader:
         self.closed = False
         self.cached = {}
         self.cache_candidates = set()
+        self.cache_given_back = False     # inside the running step (give_back)
         self.cache_budget_bytes = 0
         self.cache_hits = 0
         self.read_ahead_before_cache = None
@@ -893,32 +895,51 @@ class LayerOffloader:
         """
         if self.expected or self.pending or self.host_pending or self.ahead or self.closed:
             raise RuntimeError('Pass cache admission requires an idle step boundary')
-        remaining = self.cache_budget_bytes = max(0, int(max_bytes))
-        candidates = set()
+        self.cache_budget_bytes = max(0, int(max_bytes))
         # Disk reads cost most, then copies from RAM-resident views, then pinned H2D.
         views = getattr(self.weight_source, 'host_views', None) or {}
-        for index in sorted(range(len(self.layers)), key=lambda i: (self.pinned_layers[i], i in views)):
-            if not allow_growth and index not in self.cached:
-                continue
-            if max_layers is not None and len(candidates) >= max_layers:
-                break
-            size = sum(count * parameter.element_size() for parameter, _, _, _, count, _ in self.layout[index])
-            if 0 < size <= remaining:
-                candidates.add(index)
-                remaining -= size
+        order = sorted(range(len(self.layers)) if allow_growth else self.cached, key=lambda i: (self.pinned_layers[i], i in views, i))
+        candidates = set(staying(((index, sum(count * parameter.element_size() for parameter, _, _, _, count, _ in self.layout[index]))
+                                  for index in order), self.cache_budget_bytes, max_layers))
         for index in set(self.cached) - candidates:
             slot = self.cached.pop(index)
             for event in (slot.compute_done, slot.copy_done):
                 if event is not None:
                     event.synchronize()
             slot.device.clear()
-        changed = candidates != self.cache_candidates
-        self.cache_candidates = candidates
+        changed = candidates != self.cache_candidates or self.cache_given_back
+        self.cache_candidates, self.cache_given_back = candidates, False
         if changed and self.read_ahead is not None:
             self.read_ahead.close()
             self.read_ahead_before_cache = self.read_ahead.stats()
             self.read_ahead = self.weight_source.read_ahead(self.layout,
                 [pinned or index in self.cache_candidates for index, pinned in enumerate(self.pinned_layers)])
+
+    def give_back(self, size):
+        """Inside a step: take cached layers off the card until `size` bytes are free, those first whose next turn is farthest. The
+        bytes given back; 0 where no layer is cached, None where none can go just now.
+
+        The values stay the same: such a layer comes from host memory or its file again, as it did before it was cached. The running layer
+        and the one after it stay, whose copies may be under way. Reads planned ahead were planned without the cached layers, so with
+        them only layers go that have had their turn in this step; the next step's are planned anew.
+        """
+        if not self.cached:
+            return 0
+        busy = {self.expected, self.expected + 1, *self.pending, *self.ahead}
+        free = [index for index in list(self.cached) if index not in busy and (self.read_ahead is None or index < self.expected)]
+        freed = 0
+        for index in leaving(free, self.expected, len(self.layers)):
+            if freed >= size:
+                break
+            slot = self.cached.pop(index)
+            self.cache_candidates.discard(index)
+            self.cache_given_back = True
+            for event in (slot.compute_done, slot.copy_done):
+                if event is not None:
+                    event.synchronize()
+            freed += sum(each.numel() * each.element_size() for each in slot.device.values())
+            slot.device.clear()
+        return freed or None
 
     def layer_planes(self, index):
         """Pinned host planes, one per dtype, that hold layer `index` packed as its layout packs it (see adopt_pinned)."""

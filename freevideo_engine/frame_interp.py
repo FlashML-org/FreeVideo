@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 
-from . import processes, video_colour, video_threads
+from . import processes, room, video_colour, video_threads
 from .paths import data_root
 
 STAGE = 'frame_interp'
@@ -218,6 +218,7 @@ def write(source, target, *, fps, video_options, cuts, between, emit, check):
                 for packet in video.encode(picture):
                     output.mux(packet)
                 emit(done=j + 1, total=len(rows))
+                room.beat('between', j + 1, 'frame', left=len(rows) - j - 1)
             for packet in video.encode(None):
                 check()
                 output.mux(packet)
@@ -226,10 +227,12 @@ def write(source, target, *, fps, video_options, cuts, between, emit, check):
 
 
 def model_between(weights, device):
-    """RIFE in this process: returns between(a, b, t) and drops to half-scale flow once if memory runs out."""
+    """RIFE in this process: returns between(a, b, t). Half-scale flow, which changes the picture a little, is taken from then on where
+    memory runs out although nothing else holds any, or where between.smaller() is called (room.pace)."""
     import numpy as np
     import torch
     from safetensors.torch import load_file
+    from .card_again import again
     from .rife import IFNet, interpolate
     net = IFNet()
     net.load_state_dict(load_file(str(weights)), strict=True)
@@ -242,16 +245,24 @@ def model_between(weights, device):
     def between(a, b, t):
         if state['scale'] is None:
             state['scale'] = 1.0 if max(a.shape[:2]) <= FULL_SCALE_LONG_SIDE else .5
-        while True:
-            try:
-                with torch.inference_mode():
-                    out = interpolate(net, tensor(a), tensor(b), t, state['scale'])
-                    return (out[0].permute(1, 2, 0).mul_(255.).add_(.5).clamp_(0, 255).to(torch.uint8).cpu().numpy())
-            except torch.cuda.OutOfMemoryError:
-                torch.cuda.empty_cache()
-                if state['scale'] <= .5:
-                    raise InterpolationError('interp_memory', 'Not enough video memory for frame interpolation') from None
-                state['scale'] = .5
+
+        @torch.inference_mode()
+        def one():
+            out = interpolate(net, tensor(a), tensor(b), t, state['scale'])
+            return (out[0].permute(1, 2, 0).mul_(255.).add_(.5).clamp_(0, 255).to(torch.uint8).cpu().numpy())
+        try:
+            return again(one, device, smaller=smaller)
+        except Exception as error:
+            if not room.card_full(error):
+                raise
+            raise InterpolationError('interp_memory', 'Not enough video memory for frame interpolation') from None
+
+    def smaller():
+        if state['scale'] is None or state['scale'] <= .5:
+            return False
+        state['scale'] = .5
+        return True
+    between.smaller = smaller
     return between
 
 
@@ -276,14 +287,19 @@ def main():
         with processes.worker_signals():
             weights = ensure_weights(request['root'], emit, check)
             emit(stage=STAGE, done=0, total=None, unit='frames')
-            between = model_between(weights, request.get('device', 'cuda'))
-            write(request['source'], request['target'], fps=request['fps'], video_options=request['video_options'],
-                  cuts=request['cuts'], between=between, emit=emit, check=check)
+            from .card_again import KEEP
+            device = request.get('device', 'cuda')
+            with room.limited(device, keep=KEEP):
+                between = model_between(weights, device)
+                with room.pace.guard(smaller=getattr(between, 'smaller', None), device=device):
+                    write(request['source'], request['target'], fps=request['fps'], video_options=request['video_options'],
+                          cuts=request['cuts'], between=between, emit=emit, check=check)
     except Exception as error:
+        from .card_again import full
         from .disk_space import ran_out
         try:
             save(work / 'error.json', dict(error=type(error).__name__ + ': ' + str(error),
-                                           code='disk_full' if ran_out(error) else getattr(error, 'code', None)))
+                                           code='disk_full' if ran_out(error) else 'interp_memory' if full(error) else getattr(error, 'code', None)))
         except OSError:
             pass  # A full disk may not take this either; the parent then looks at the free space itself.
         return 1
@@ -307,8 +323,26 @@ def _nearly_full(folder, margin=16 * 2 ** 20):
         return False
 
 
-def convert(source, target, *, fps, video_options, cuts, root=None, python=None, environ=None,
-            progress=None, cancelled=None, release=release_gpu):
+def convert(source, target, *, cancelled=None, progress=None, **how):
+    """_convert_once, and where there is no room on the card for it, once more by itself when there is.
+    Meanwhile `progress` gets a value without a total and with `card_wait`."""
+    from .oom_guard import Waits, oom_guard
+
+    def said(waits):
+        if progress:
+            progress(dict(stage=STAGE, done=0, total=None, **(dict(card_wait={}) if waits else {})))
+    try:
+        return oom_guard('video', lambda floor: _convert_once(source, target, cancelled=cancelled, progress=progress, **how), None, label='frames_between',
+                         waits=Waits('part', stopped=cancelled or (lambda: False), said=said))
+    except InterruptedError:
+        if cancelled and cancelled():
+            from .editor_export import ExportCancelled
+            raise ExportCancelled() from None
+        raise
+
+
+def _convert_once(source, target, *, fps, video_options, cuts, root=None, python=None, environ=None,
+                  progress=None, cancelled=None, release=release_gpu):
     """Run the worker; target exists only after it exits cleanly. progress gets done/total output frames."""
     root = Path(root or data_root()).resolve()
     target = Path(target)

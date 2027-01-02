@@ -17,8 +17,10 @@ server answers.
 - POST /freevideo/plugins/<owner>/<name>/restore    {n} -> {ok, n, from} | {error}
 - POST /freevideo/plugins/<owner>/<name>/usage      {text, pictures: [{keep: n} | {data: base64}]} -> {usage: {text, pictures}} | {error}   (plugin_usage)
 - POST /freevideo/plugins/github/prepare       {url} -> {id, name, version, commit, at, does, installed, same, unchecked} | {failed}   (plugin_github)
+- GET  /freevideo/plugins/catalog/avatar?id=<number>|login=<name>   the picture of an author's GitHub account, kept here (plugin_faces)
+- GET  /freevideo/plugins/<id>/readme, .../catalog/<id>/readme, .../github/seen/<key>/readme   {text, lang, links, pictures} (plugin_readme); .../readme/picture?path=
 - POST /freevideo/plugins/github/install       {url, commit, at, confirmed: true, replace?} -> {installed, commit, restart?} | {failed}
-- POST /freevideo/plugins/catalog/look                 {changed}: the page was opened; asks the list and the authors' repositories what is newer (look_now)
+- POST /freevideo/plugins/catalog/look {ids?, now?}    {changed, failed?}: asks the list and the authors' repositories what is newer (look_now): the page was opened, one of `ids` is in use, or the person pressed a key (now)
 - GET  /freevideo/plugins/page-key             {key}, for FreeVideo's own page only; install, publish, sign-in, switch,
   reload, restore, restart and the row's actions take it in X-FreeVideo-Plugin-Key (_by_person), else 403 {error: page_key}
 - POST /freevideo/plugins/<owner>/<name>/uninstall, .../uninstall/undo, .../update, .../previous   the row's menu (plugin_row_actions)
@@ -28,6 +30,8 @@ server answers.
 - GET  /freevideo/plugins/nodes                {nodes, coming, limits}: the loaded plugins' card types (plugin_host.nodes, LIMITS)
 - POST /freevideo/plugins/<id>/nodes/<name>/run {inputs}  a value-only node; this computer and the page's header
 - POST /freevideo/plugins/<id>/nodes/<name>/queue {inputs, source?} -> 202 {job}; a media or graphics-card node (plugin_node_queue)
+- POST /freevideo/plugins/<id>/nodes/<name>/find {inputs, as for a run} -> {state, port?, at?, boxes?}: what the words mean on the video, while
+  the person still writes (plugin_finds_ahead); nothing is made
 - POST /freevideo/plugins/<id>/nodes/<name>/preview {box, inputs, values, at?, width, height} -> a WebP: the card's
                                                picture with these settings; X-FreeVideo-Live: 1 when it came fast enough
                                                to follow a slider, else 0; 204: none now (plugin_preview)
@@ -262,6 +266,13 @@ def add_routes(routes, web):
             raise web.HTTPForbidden()
         import asyncio
         from . import plugin_catalog, plugin_stop
+        made = await asyncio.to_thread(plugin_catalog.sent)
+        if made is not None:
+            data, tag = made        # the browser keeps it and asks each time whether it is still so
+            headers = {'Cache-Control': 'private, no-cache', 'ETag': tag}
+            if request.headers.get('If-None-Match') == tag:
+                return web.Response(status=304, headers=headers)
+            return web.Response(body=data, content_type='application/json', charset='utf-8', headers=headers)
         value = await asyncio.to_thread(plugin_catalog.catalog)
         if not value['index_ready'] and not value['paused']:
             # Retry (`again`) reads at once. failed: a read has ended without the list and none is under way (offline, for one).
@@ -285,12 +296,67 @@ def add_routes(routes, web):
         return web.FileResponse(plugin_catalog.OFFICIAL_AVATAR_FILE, headers={
             'Content-Type': 'image/png', 'Cache-Control': 'max-age=86400', 'X-Content-Type-Options': 'nosniff'})
 
+    # The author's picture (plugin_faces), and the README of a plugin's repository with its pictures (plugin_readme): of one in the list, one that is
+    # here, and one whose GitHub address was just looked at.
+    PICTURE = {'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox"}
+
+    @routes.get('/freevideo/plugins/catalog/avatar')
+    async def plugin_author_picture(request):
+        if not _local(request):
+            raise web.HTTPForbidden()
+        import asyncio
+        from . import plugin_faces
+        found = await asyncio.to_thread(plugin_faces.picture, request.query.get('id'), request.query.get('login'))
+        if found is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(found, headers={**PICTURE, 'Content-Type': 'image/png', 'Cache-Control': 'max-age=86400'})
+
+    async def _readme(request, find):
+        if not _local(request):
+            raise web.HTTPForbidden()
+        import asyncio
+        from . import plugin_readme
+        wanted = request.query.get('path') if request.path.endswith('/picture') else None
+        address = request.path[:-len('/picture')] if wanted is not None else request.path
+
+        def look():
+            place = find(plugin_readme)
+            return plugin_readme.read(place, request.query.get('lang'), address) if wanted is None else plugin_readme.picture(place, wanted)
+        try:
+            found = await asyncio.to_thread(look)
+        except plugin_readme.Away:
+            raise web.HTTPServiceUnavailable() from None
+        if found is None:
+            raise web.HTTPNotFound()
+        if wanted is None:
+            return web.json_response(found, headers={'Cache-Control': 'no-store'})
+        return web.Response(body=found[0], content_type=found[1], headers=PICTURE)
+
+    @routes.get('/freevideo/plugins/catalog/{owner}/{name}/readme{rest:(?:/picture)?}')
+    async def plugin_catalog_readme(request):
+        return await _readme(request, lambda readme, name=_plugin(request): readme.listed(name))
+
+    @routes.get('/freevideo/plugins/github/seen/{key:[0-9a-f]{24}}/readme{rest:(?:/picture)?}')
+    async def plugin_seen_readme(request):
+        return await _readme(request, lambda readme, key=request.match_info['key']: readme.seen(key)[0])
+
+    @routes.get('/freevideo/plugins/github/seen/{key:[0-9a-f]{24}}/icon')
+    async def plugin_seen_icon(request):
+        if not _local(request):
+            raise web.HTTPForbidden()
+        from . import plugin_readme
+        found = plugin_readme.seen(request.match_info['key'])[1]
+        if not found:
+            raise web.HTTPNotFound()
+        return web.Response(body=found[1], content_type=found[0], headers=PICTURE)
+
     @routes.get('/freevideo/plugins/catalog/{owner}/{name}/preview')
     async def plugin_catalog_picture(request):
         if not _local(request):
             raise web.HTTPForbidden()
+        import asyncio
         from . import plugin_catalog
-        found = plugin_catalog.picture(_plugin(request))
+        found = await asyncio.to_thread(plugin_catalog.picture_now, _plugin(request))
         if found is None:
             raise web.HTTPNotFound()
         return web.FileResponse(found[0], headers={'Content-Type': found[1], 'Cache-Control': 'no-cache',
@@ -300,8 +366,9 @@ def add_routes(routes, web):
     async def plugin_catalog_icon(request):
         if not _local(request):
             raise web.HTTPForbidden()
+        import asyncio
         from . import plugin_catalog
-        found = plugin_catalog.icon(_plugin(request))
+        found = await asyncio.to_thread(plugin_catalog.icon_now, _plugin(request))
         if found is None:
             raise web.HTTPNotFound()
         return web.FileResponse(found, headers={'Content-Type': 'image/png', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
@@ -385,12 +452,15 @@ def add_routes(routes, web):
 
     @routes.get('/freevideo/plugins/{owner}/{name}/icon')
     async def plugin_icon(request):
-        found = plugin_host.icon(_plugin(request))
+        import asyncio
+        found = await asyncio.to_thread(plugin_host.icon, _plugin(request))
         if found is None:
             raise web.HTTPNotFound()
-        return web.Response(body=found[1], content_type=found[0], headers={
-            'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
-            'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox"})
+        return web.Response(body=found[1], content_type=found[0], headers=PICTURE)
+
+    @routes.get('/freevideo/plugins/{owner}/{name}/readme{rest:(?:/picture)?}')
+    async def plugin_installed_readme(request):
+        return await _readme(request, lambda readme, name=_plugin(request): readme.installed(name))
 
     @routes.route('*', '/freevideo/plugins/{owner}/{name}/api/{path:.*}')
     async def plugin_api(request):
@@ -808,10 +878,17 @@ def add_routes(routes, web):
         import asyncio
         from . import plugin_row_actions
 
+        try:
+            asked = await request.json() if request.can_read_body else {}
+        except ValueError:
+            asked = {}
+        asked = asked if isinstance(asked, dict) else {}
+        only = [one for one in asked['ids'] if isinstance(one, str)][:200] if isinstance(asked.get('ids'), list) else None
+
         def look():
             ids = [m['id'] for f, m, _ in plugin_host.here() if m is not None and f.parent != plugin_host.official_root()]
-            return plugin_row_actions.look_now(ids) if ids else False
-        return web.json_response(dict(changed=await asyncio.to_thread(look)), headers={'Cache-Control': 'no-store'})
+            return plugin_row_actions.look_now(ids, only, by_hand=asked.get('now') is True)
+        return web.json_response(await asyncio.to_thread(look), headers={'Cache-Control': 'no-store'})
 
     # The row's menu (plugin_row_actions): uninstall, update, the previous version back.
     def _busy():   # something is being made: an engine part waits for it to end before it is imported
@@ -1005,6 +1082,30 @@ def add_node_routes(routes, web):
             return web.json_response(dict(error='bad_value'), status=400)
         await asyncio.to_thread(plugin_host.person_used, plugin_id)
         return web.json_response(dict(job=job), status=202)
+
+    @routes.post('/freevideo/plugins/{owner}/{name}/nodes/{node}/find')
+    async def plugin_node_find(request):
+        if not _local(request, header=True) or _carries_token(request):
+            raise web.HTTPForbidden()
+        from . import plugin_finds_ahead, plugin_node_queue
+        plugin_id = _plugin(request)
+        sent = await request.read()
+        if len(sent) > plugin_host.LIMITS['json']:
+            return web.json_response(dict(error='bad_value'), status=413)
+        try:
+            body = json.loads(sent)
+        except ValueError:
+            body = None
+        try:
+            import asyncio
+            found = await asyncio.to_thread(plugin_finds_ahead.look, plugin_id, request.match_info['node'], body.get('inputs') if isinstance(body, dict) else None)
+        except LookupError:
+            raise web.HTTPNotFound()
+        except plugin_node_queue.Refused as refused:      # not all there yet
+            return web.json_response(refused.answer(), status=400)
+        except ValueError:
+            return web.json_response(dict(error='bad_value'), status=400)
+        return web.json_response(found, headers={'Cache-Control': 'no-store'})
 
     @routes.post('/freevideo/plugins/{owner}/{name}/nodes/{node}/files/{port}')
     async def plugin_node_file(request):

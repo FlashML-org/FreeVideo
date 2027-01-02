@@ -11,6 +11,7 @@ import torch
 from . import usage_habit
 from .torch_compat import empty_host_cache, host_cache_release_supported
 from .device_index import device_properties
+from .room import free as free_now
 
 GiB = 1 << 30
 # Allocator overhead beside a measured decode peak: 5% reserved but unallocated at the limit
@@ -32,7 +33,7 @@ ENGINE_CHUNK_SWITCHES = ('head_chunk', 'ff_chunk', 'projection_chunk')
 # Pass options that also change the arithmetic of the refined text a kept engine remembers.
 ENGINE_ARITHMETIC_OPTIONS = ('head_chunk', 'projection_chunk', 'attention')
 # Set anew on a kept engine for each request (Engine.set_sampling).
-ENGINE_SAMPLING_OPTIONS = ('steps', 'step_cache', 'shifts', 'task', 'adaln_task', 'renoise', 'step_points')
+ENGINE_SAMPLING_OPTIONS = ('steps', 'step_cache', 'shifts', 'task', 'adaln_task', 'renoise', 'step_points', 'step_rule')
 # What a video's size, length and references say about it (geometry.geometry, and the rows its references take).
 CANVAS_NAMES = ('width', 'height', 'requested_frames', 'requested_seconds', 'frames', 'seconds', 'latent_frames',
                 'video_tokens', 'reference_video_tokens', 'reference_audio_tokens', 'reference_text_tokens')
@@ -300,6 +301,9 @@ def sampling_workspace(options, canvas):
     return workspace, source, rows
 
 
+ASIDE = 10000           # more objects than Python itself puts aside: then the loaded ones are (tidy)
+
+
 class ModelBank:
     process_memory = None       # the ram.ProcessMemory ram_fits asks
     room_asked = None           # what its last answer was made of
@@ -356,6 +360,9 @@ class ModelBank:
         entry = self.entries.get(role)
         if entry and entry['identity'] != identity:
             self.drop(role, 'Model, LoRA, geometry or execution settings changed')
+            entry = None
+        if entry and callable(back := getattr(type(entry['model']), 'as_planned', None)) and not back(entry['model']):
+            self.drop(role, 'Blocks left the card for other programs, and there is no room for them yet')
             entry = None
         if entry:
             entry['used'] = time.monotonic()
@@ -464,7 +471,7 @@ class ModelBank:
             torch.cuda.empty_cache()
 
     def available(self):
-        free, _ = torch.cuda.mem_get_info()
+        free = free_now()
         allocated = torch.cuda.memory_allocated()
         room = min(free + torch.cuda.memory_reserved() - allocated - self.gpu_reserve, self.gpu_budget - allocated)
         cap = self.commit_cap() if self.commit_cap is not None else None
@@ -607,6 +614,13 @@ class ModelBank:
                     self.decisions[-1]['evidence'] = dict(asked, source='next_request_start')
                 if role == 'engine':
                     need = start + int(pinned)
+
+    def set_aside(self):
+        """The same for a video whose models were loaded just now, before its first step: about fifteen collections are still to come, of its
+        first step and between its stages. What loading left behind goes first, so that nothing of it is kept until the video is done."""
+        if gc.get_freeze_count() < ASIDE:
+            gc.collect()
+            gc.freeze()
 
     def tidy(self):
         """Give the system back what settling and the finished video no longer use. It decides nothing and nothing of the
@@ -956,23 +970,25 @@ class ModelBank:
         """Give a kept engine this request's step count, step cache, time shifts and task. False: it could not take them and is
         gone."""
         held, steps, cache = getattr(engine, 'config', {}), options.get('steps', 8), options.get('step_cache')
-        shifts, renoise, levels = (options.get(name) for name in ('shifts', 'renoise', 'step_points'))
+        shifts, renoise, levels, rule = (options.get(name) for name in ('shifts', 'renoise', 'step_points', 'step_rule'))
         task = options.get('task') or 't2va'  # What the engine takes when the request names none.
         tasks = (task, options.get('adaln_task') or task)
         had = (getattr(engine, 'task', task), getattr(engine, 'adaln_task', tasks[1]))
         if (held.get('steps', steps) == steps and held.get('step_cache') == cache and held.get('shifts') == shifts
-                and had == tasks and held.get('renoise') == renoise and held.get('step_points') == levels):
+                and had == tasks and held.get('renoise') == renoise and held.get('step_points') == levels
+                and held.get('step_rule') == rule):
             return True
         row = dict(action='set_sampling', role='engine', steps=[held.get('steps'), steps],
                    step_cache=[held.get('step_cache'), cache],
                    **({} if held.get('shifts') == shifts else dict(shifts=[held.get('shifts'), shifts])),
                    **({} if had == tasks else dict(task=[had[1], tasks[1]])),
                    **({} if held.get('renoise') == renoise else dict(renoise=renoise)),
-                   **({} if held.get('step_points') == levels else dict(step_points=levels)))
+                   **({} if held.get('step_points') == levels else dict(step_points=levels)),
+                   **({} if held.get('step_rule') == rule else dict(step_rule=rule)))
         started = time.perf_counter()
         try:
             engine.set_sampling(steps, cache, **({} if shifts is None else dict(shifts=shifts)), **(dict(renoise=renoise) if renoise else {}),
-                                **({} if levels is None else dict(step_points=levels)),
+                                **({} if levels is None else dict(step_points=levels)), **({} if rule is None else dict(step_rule=rule)),
                                 **({} if had == tasks else dict(task=task, adaln_task=options.get('adaln_task'))))
         except Exception as error:
             # Short of memory, a damaged table, or a step count without a stored table: load as for a first video.

@@ -1,39 +1,67 @@
 // Canvas/Pillow use the same wrapping, baseline and backing geometry.
 import {fontCSS, fontStack, loadFonts, FONT_KEYS} from './fonts.js';
-let tablePromise, tableFailures = 0;
+let tablePromise, tableFailures = 0, known = null;
 // Chromium answers a failed import of an address with the same failure for as long as the page is open, so a read after a
 // failure asks another one. `again`: where the page has the table (its own build's address differs from this file's).
 export function loadCoverage(again = null) {
     return tablePromise ||= (tableFailures && again ? import(/* @vite-ignore */ `${again}?again=${tableFailures}`) : import('./editor_text_coverage.js'))
-        .then(module => module.default).catch(e => { tablePromise=null; tableFailures++; throw e; });
+        .then(module => known = module.default).catch(e => { tablePromise=null; tableFailures++; throw e; });
 }
 export const loadTextFonts = () => loadFonts(FONT_KEYS.flatMap(k => [[k,400],[k,700]]));
-// Text and subtitles never borrow another family: a missing character shows the box, as export refuses it.
+// What the font lacks is drawn by FreeVideo's other faces, as the export does it; what none has shows the box, as export refuses it.
 export const textFontStack = name => fontStack(name, {alone: true});
-export function missingGlyphs(text, font, bold, table) {
-    const ranges=table[font][bold ? '700' : '400'].ranges;
-    const contains=cp=>{let lo=0,hi=ranges.length;while(lo<hi){const mid=(lo+hi)>>>1;if(ranges[mid][0]<=cp)lo=mid+1;else hi=mid;}return lo>0&&cp<=ranges[lo-1][1];};
-    return [...new Set(Array.from(text))].filter(c => !['\n','\t'].includes(c) && !contains(c.codePointAt(0)));
+// A letter written as itself and its accent, or a Korean syllable as its parts (as some files have them), as the one character the
+// faces have. freevideo_engine/editor_text.py does the same.
+const PARTS=/[\u0300-\u036f\u1100-\u11ff\u3099\u309a]/, composed=text=>PARTS.test(text) ? text.normalize('NFC') : text;
+const within=(face,c)=>{const ranges=face.ranges,cp=c.codePointAt(0);let lo=0,hi=ranges.length;while(lo<hi){const mid=(lo+hi)>>>1;if(ranges[mid][0]<=cp)lo=mid+1;else hi=mid;}return lo>0&&cp<=ranges[lo-1][1];};
+const facesOf=(font,bold,table)=>{const weight=bold ? '700' : '400';return [table[font][weight],table.sans[weight]];};
+// What a text is drawn with: where a letter of it is only in a face of another script, the plain sans those faces go with, so that one
+// line never mixes two looks. A sign such as the euro takes its own face beside any font. The same as editor_text.py.
+export function faceFor(text, font, bold, table=known) {
+    const other=table?.other;
+    if(!other) return {font,bold};
+    const own=facesOf(font,bold,table), has=(faces,c)=>faces.some(face=>within(face,c));
+    return Array.from(composed(text)).some(c=>/\p{L}/u.test(c) && !has(own,c) && has(other,c)) ? {font:'sans',bold:false} : {font,bold};
 }
-export function wrapText(text, measure, width) {
+export function missingGlyphs(text, font, bold, table) {
+    const faces=[...facesOf(font,bold,table),...table.other??[]], contains=c=>faces.some(face=>within(face,c));
+    return [...new Set(Array.from(composed(text)))].filter(c => !['\n','\t'].includes(c) && !contains(c));
+}
+// Written without spaces between the words (Chinese, Japanese, Thai): a line may end at any of these.
+const APART=/[\s\u0e00-\u0e7f\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/u;
+// A line ends between two words; a word longer than a line is cut where the line is full, as every line is without `words`.
+// The same as editor_text.py.
+export function wrapText(text, measure, width, words=true) {
     const lines=[];
     for (const paragraph of text.replaceAll('\t','    ').split('\n')) {
-        let line='', advance=0;
+        let line=[], advance=0;
         for (const char of paragraph) {
-            const amount=measure(char);
-            if (line && advance+amount>width) { lines.push(line); line=''; advance=0; }
-            line+=char; advance+=amount;
+            const amount=measure(char); let first=false;      // a space that would start a line
+            while (line.length && advance+amount>width) {
+                let at=line.length;
+                if (words && !APART.test(char)) while (at && !APART.test(line[at-1])) at--;
+                if (!at) at=line.length;
+                const full=line.slice(0,at).join('');
+                lines.push(words ? full.trimEnd() : full); line=line.slice(at); advance=line.reduce((sum,c)=>sum+measure(c),0);
+                if (words && !line.length && char===' ') { first=true; break; }
+            }
+            if (first) continue;
+            line.push(char); advance+=amount;
         }
-        lines.push(line);
+        lines.push(line.join(''));
     }
     return lines;
 }
 export function textLayout(ctx,text,style,kind,width,height) {
     const size=Math.max(1,Math.round(style.size*height));
-    ctx.font=fontCSS(style.font, style.bold ? 700 : 400, size, {alone: true});
+    const face=faceFor(text,style.font,!!style.bold);
+    ctx.font=fontCSS(face.font, face.bold ? 700 : 400, size, {alone: true});
     ctx.textBaseline='alphabetic'; ctx.textAlign='left'; ctx.fontKerning='none';
     const metric=c=>ctx.measureText(c), measure=c=>metric(c).width;
-    const allLines=wrapText(text,measure,width*.86), lines=kind==='subtitle' ? allLines.slice(0,2) : allLines;
+    let allLines=wrapText(composed(text),measure,width*.86);
+    // Two lines of a subtitle are shown: whole words never cost it the words at its end.
+    if (kind==='subtitle' && allLines.length>2) { const full=wrapText(composed(text),measure,width*.86,false); if (full.length<=2) allLines=full; }
+    const lines=kind==='subtitle' ? allLines.slice(0,2) : allLines;
     const advances=lines.map(line=>Array.from(line).reduce((x,c)=>x+measure(c),0));
     const boxes=lines.map(line=>{
         let x=0,box=null;

@@ -1,6 +1,6 @@
 """What FreeVideo does quietly once its page service has started, before anyone asks for a video: compile the kernels an
-update or a new driver left to compile, and read the first request's model files into the system's file cache. Work that
-is asked for stops both at once (steward.py)."""
+update or a new driver left to compile. Work that is asked for stops it at once (steward.py). No model file is read here:
+the page asks for that once it can be used, and then one thing is done after the other (video_warm.py)."""
 import logging
 import os
 import threading
@@ -9,7 +9,6 @@ import time
 from . import comfy_bridge
 from .base_model import none_installed
 
-PREFETCH_DELAY = 15.
 # When what others took the place of is deleted.
 WEIGHTS_DELAY = 600.
 # How often a page that opened before its engine looks whether a video model is installed.
@@ -44,22 +43,6 @@ def background_compile():
                          delay=OWED_DELAY if compile_owed(root) else START_DELAY)
 
 
-def prefetch():
-    """Read what the first request reads into the OS file cache, as far as free memory goes. A request cancels it
-    through the same stop as the idle read."""
-    from . import usage_habit
-    from .encoder_prewarm import IDLE, startup_files
-    from .video_models import BUILT_IN, chosen
-    root, machine = comfy_bridge.installation()
-    if chosen(root) != BUILT_IN:
-        return False
-    habit = usage_habit.load()
-    files = [item for item in startup_files(machine, usage_habit.dominant(habit['recent'] if habit else None))
-             if item.is_file()]
-    return bool(files) and IDLE.schedule(files, root / 'startup-prewarm.json', busy=busy, purpose='startup',
-                                         delay=PREFETCH_DELAY)
-
-
 def sage_repair():
     """Try again to install the optional SageAttention that setup left out; see sage_repair.py. Music and sound separation
     count as work here: they need the card that its check takes."""
@@ -85,7 +68,7 @@ def tidy_settings():
 
 def begin():
     """Start each. All are optional: without an engine yet, or when it cannot start, the first request does the work."""
-    for work in (say_whose_weights, tidy_settings, prefetch, background_compile, sage_repair):
+    for work in (say_whose_weights, tidy_settings, background_compile, sage_repair):
         try:
             work()
         except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -105,7 +88,7 @@ def follow(wait=None):
 
     There the page opens before the engine and the video model are installed, so begin() finds nothing to compile
     with, and the first video would compile all its kernels itself. A video already asked for by then closed the
-    session's compile, and COMPILE.start does nothing. The files need no reading ahead: they were just written.
+    session's compile, and COMPILE.start does nothing.
     """
     ready = video_ready()
     begin()

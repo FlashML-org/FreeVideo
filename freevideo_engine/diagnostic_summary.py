@@ -57,6 +57,8 @@ def summary_report(report):
         # Another model than the built-in one drew it: which, and where it stopped. All it said is in the report itself.
         result['video_model'] = {key: model[key] for key in ('id', 'version', 'failed_stage', 'failure') if _label(model.get(key))}
         result['video_model'].update(_measurements(model, ('steps',)))
+        if model.get('went_back') is True:          # the program an update brought did not start
+            result['video_model']['went_back'] = True
     page = report.get('app_page')
     if isinstance(page, dict) and page.get('state') == 'fallback':
         # /app/ had no page to show and said so: one line, so a reader does not miss it.
@@ -269,9 +271,13 @@ def summary_report(report):
                 result['encoder_resources']['checkpoint']['tested_size'] = checkpoint['tested_size']
         # Reference videos: how long the encoder took, and whether a part had to be computed again in full precision.
         clips = diagnostic.numbers(diagnostic.mapping(encoding.get('reference_clips')), (
-            'clips', 'frames', 'seconds', 'half_precision_chunks', 'full_precision_chunks', 'not_finite'))
+            'clips', 'frames', 'seconds', 'half_precision_chunks', 'full_precision_chunks', 'not_finite', 'half_for_room'))
         if clips:
             result['encoder_resources']['reference_clips'] = clips
+        for key in ('prompt_memory', 'reference_memory'):
+            # What Windows left while the prompt and the references were read, what was used and what was over it.
+            if memory := diagnostic.numbers(encoding.get(key), diagnostic.STAGE_MEMORY):
+                result['encoder_resources'][key] = memory
         result['encoder_resources']['load_stages'] = []
         result['encoder_resources']['gpu'] = dict(result['encoder_resources'].get('gpu', {}),
             **diagnostic.gpu_snapshot(encoding.get('gpu')))

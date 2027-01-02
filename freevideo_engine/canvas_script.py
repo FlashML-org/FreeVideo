@@ -11,7 +11,9 @@ is not a copy of a card: the table and the card read and write the same fields o
     camera      settings.shot.camera
     sound       settings.shot.sound
     cast        cast cards linked into the shot as references; names the cast library did not know stay in
-                settings.shot.names until a card is made for them
+                settings.shot.names until a card is made for them;
+                settings.shot.heard: those who are only heard in it, whose cards are linked for the voice alone;
+                settings.shot.place: {said, plain}: what its description begins with of its place, and that without the looks
 
 A script that already is a shot table (a Markdown or tab-separated table whose header names the columns) is read
 as it is, without a model. Any other script is read into beats (scene headings, action paragraphs, lines with their
@@ -35,9 +37,10 @@ import re
 import secrets
 import unicodedata
 
+from . import canvas_script_layout as layout
 from . import canvas_script_prompt as prompts
-from .canvas_script_prompt import (SPEAKING, SPEAKING_HOW, SPEAKING_TO, SPEAKING_TO_AFTER, SPEAKING_TO_HOW, SPEAKING_TWO,
-                                    SPEAKING_VOICE)
+from .canvas_script_prompt import (NOT_SPEAKERS, PICTURE_LABELS, SAID_LABELS, SEEN_FIELDS, SHOT_FIELDS, SPEAKING, SPEAKING_HOW, SPEAKING_TO,
+                                    SPEAKING_TO_AFTER, SPEAKING_TO_HOW, SPEAKING_TWO, SPEAKING_VOICE)
 from . import canvas_cast
 from .canvas_box import CARD_SIZE, card_box, card_size
 
@@ -84,7 +87,9 @@ SCENE = re.compile(
     r'|[0-9]{1,4}\s{0,4}[-－–—]\s{0,4}[0-9]{1,4}\s{0,4}[、.．]?\s{0,4}(?=(?:[^\n]{0,30}[\s/／、,，.．])?[日夜晨昏晚内內外]{1,2}(?:[\s/／、,，]|$))|(?:INT|EXT|INT\./EXT)\.|【[^】]{1,40}】|#{1,6}\s)', re.I | re.M)
 SENTENCE = re.compile(r'(?<=[。！？!?；;…])|(?<=\.)(?=\s)')
 SPEAKER = re.compile(r'^\s*([^：:（(]{1,24}?)\s*(?:[（(]([^）)]{1,40})[）)])?\s*[：:]\s*(.+?)\s*$')
-NAME_SPLIT = re.compile(r'[、,，/;；|\s]+')
+# A space stands between two names written in Chinese, and inside one written in Latin or Cyrillic letters ("Uncle Zhao").
+_SPACED = r"A-Za-z0-9\u00c0-\u024f\u0400-\u04ff.'’"
+NAME_SPLIT = re.compile(r'[、,，/;；|\r\n\t]+|(?<![%s])\s+|\s+(?![%s])' % (_SPACED, _SPACED))
 
 
 def _plain(text):
@@ -159,7 +164,7 @@ def lines_of(value):
 
 def names_of(value):
     seen = []
-    for name in NAME_SPLIT.split(_text(value)):
+    for name in NAME_SPLIT.split(re.sub(r'[^\S\r\n\t]+', ' ', _text(value))):
         name = _name(name)
         if name and name not in ('-', '—', '无', '無', '/') and name not in seen:
             seen.append(name)
@@ -270,12 +275,6 @@ def _pieces(text, limit, pattern):
 # or a name of several words in capitals, as an English script has it (DR. LEE: ...).
 LINE = re.compile(r'^\s*([^\s：:（()）,，。！？!?、;；"“”「」]{1,12}|[A-Z][A-Z0-9.\'’-]*(?: [A-Z0-9][A-Z0-9.\'’-]*){1,3})\s*(?:[（(]([^）)]{1,40})[）)])?\s*[：:]\s*'
                   r'(?:[（(]([^）)]{1,40})[）)])?\s*(.+?)\s*$')
-# Words before a colon that label a field of the script, not a speaker.
-NOT_SPEAKERS = {_w.casefold() for _w in ('时间', '地点', '人物', '场景', '画面', '备注', '注', '景别', '镜头', '字幕', '道具', '服装',
-                                         '音效', '音乐', '剧本', '标题', '集', '第', 'time', 'place', 'note', 'scene', 'title',
-                                         'location', 'cast', 'sound', 'music', 'title card', 'on screen', 'angle on', 'close on')}
-# Of those, the fields that name something to see; the others (the time, the place, a note, music) are no shot by themselves.
-SEEN_FIELDS = {'画面', '镜头', '字幕', '道具', '服装', 'title card', 'on screen', 'angle on', 'close on'}
 # A line of its own that says how the script goes on, or heads a list: nothing to see in it.
 CUES = re.compile(r'(?:全?剧终|全?文?完|本[集场]完|(?:未完)?待续|淡入|淡出|切至|切到|切回|转场|闪回(?:结束)?|人物表|人物小传|人物介绍|出场人物'
                   r'|fade (?:in|out)|(?:smash |match |jump )?cut to|dissolve to|(?:the )?end|characters)', re.I)
@@ -287,21 +286,117 @@ INTRO = re.compile(r'([^\s，。！？、（(]{1,12})[（(]([^）)]{6,200})[）)
 ACTION_CHARS = 160      # an action paragraph longer than this is cut into beats at sentences
 
 
+def _label(name):
+    """The field of the script a word before a colon labels, '' when it is somebody: 画面, 剧本1, 场景A. 角色A and 人物1 are somebody."""
+    name = _name(name).casefold()
+    if name not in NOT_SPEAKERS:
+        name = re.sub(r'\s?(?:%s|[a-z])$' % layout.NUMBER, '', name)
+        if name in prompts.PEOPLE_LABELS:
+            return ''
+    return name if name in NOT_SPEAKERS else ''
+
+
 def parse_beats(text):
-    """The script as beats in order: {'kind': 'scene'|'action'|'line', 'text', 'who'?, 'how'?}. A scene heading (or
+    """The script as beats in order: {'kind': 'scene'|'action'|'line'|'note', 'text', 'who'?, 'how'?}. A scene heading (or
     the title) is context for the shots after it; an action paragraph is one beat, cut at sentences when long; a
-    line of dialogue keeps the speaker's name and its words exactly as written."""
-    beats = []
-    for raw in (text or '').replace('\r\n', '\n').split('\n'):
-        line = raw.strip()
+    line of dialogue keeps the speaker's name and its words exactly as written. The heading of a shot (镜1（约12秒）场景A) is a
+    scene beat with 'shot', and with the 'seconds' and the place ('where') it gives; the lists before the drama (people, places)
+    are notes: nobody says them and nothing of them is a shot."""
+    beats = _beats(text, lists=True)
+    return beats if any(b['kind'] in ('action', 'line') and not _only_a_note(b) for b in beats) else _beats(text, lists=False)
+
+
+def _beats(text, lists):
+    beats, places = [], {}
+    people, shot, ended = set(), None, 0
+    listing, gap, begun = None, False, False        # the list the lines are of, an empty line in it, and whether the drama has begun
+    waiting = list(reversed((text or '').replace('\r\n', '\n').split('\n')))
+
+    def note(of, line, **more):
+        beats.append(dict(kind='note', of=of, text=line, **more))
+
+    while waiting:
+        line = waiting.pop().strip()
         if not line:
+            gap = listing is not None and listing[1] > 0
             continue
-        # A heading may be set in bold: **第一场 清晨 海边**
-        if SCENE.match(line.lstrip('*_ ')) or line.startswith(('《', '<<')):
-            beats.append(dict(kind='scene', text=line))
+        of = layout.list_heading(line) if lists and not begun else None
+        if of:
+            listing, gap = [of, 0], False
+            note(of, line)
             continue
+        line = layout.bracketed_action(line) or line
+        bare = line.lstrip('*_ ')           # a heading may be set in bold: **第一场 清晨 海边**
+        heads = layout.shot_heading(line, places, ended)
+        scene = heads is None and (SCENE.match(bare) or line.startswith(('《', '<<')))
+        loose = None if heads is not None or scene else layout.loose_heading(line)
+        if heads is not None or scene or loose:
+            listing = None
+        if listing and (gap and not (listing[0] == 'people' and layout.is_person(line)) or layout.drama_begins(line, people, listing[0])):
+            listing = None
+        if listing or lists and not begun and heads is None and not scene and not loose and layout.is_person(line):
+            kind = listing[0] if listing else 'people'
+            person = layout.person(line) if kind == 'people' else None
+            if not (person and person[0] in people or kind == 'places' and person and person[0] in people):
+                if person:
+                    people.add(person[0])
+                    note(kind, line, who=person[0], look=person[1])
+                else:
+                    _put_place(places, line) if kind == 'places' else None
+                    note(kind, line)
+                if listing:
+                    listing[1], gap = listing[1] + 1, False
+                continue
+            listing = None                  # named a second time: somebody speaks
+        if heads is not None:
+            begun = True
+            ended = heads.get('ends') or ended + heads.get('seconds', 0)
+            shot = dict(kind='scene', shot=True, text=line, **{key: heads[key] for key in ('seconds', 'framing') if key in heads})
+            if 'where' in heads:
+                shot.update(where=heads['where'][:2] + heads['where'][3:], text='%s %s' % (line, heads['where'][2]))
+            inner = layout.loose_heading(heads['rest']) if heads['rest'] else None
+            if inner:
+                shot['where'] = scene_place(inner)
+            elif heads['rest']:
+                waiting.append(heads['rest'])
+            beats.append(shot)
+            continue
+        if scene or loose:
+            begun = begun or not re.match(r'[《<#]|第\s*\S{1,4}\s*集', bare)
+            shot = None
+            beats.append(dict(kind='scene', text=line, **(dict(where=scene_place(loose), loose=True) if loose else {})))
+            continue
+        line = re.sub(r'^[△▲]\s*(?=\S)', '', line)
         match = LINE.match(line)
-        if match and _name(match[1]).casefold() not in NOT_SPEAKERS and not CUES.fullmatch(_name(match[1])) and match[4].strip():
+        label = _label(match[1]) if match else ''
+        size = layout.shown(_name(match[1])) if match and not label else None
+        said = re.split('[：:]', line, maxsplit=1)[1].strip() if label or size is not None else ''
+        if size is not None:
+            # What is beside the size in brackets is of the picture too: 特写（手机屏幕）：……
+            line, label = '，'.join(filter(None, (match[2], said))), '画面'
+        elif label in PICTURE_LABELS and said:
+            line = said
+        elif label in SAID_LABELS:
+            if said not in ('无', '無', '-', '—', '/', 'none'):
+                inner = LINE.match(said)
+                if inner and not _label(inner[1]):
+                    waiting.append(said)
+                else:
+                    beats.append(dict(kind='line', who=None, text=said.strip('“”"「」')))
+            continue
+        elif label == '场景' and lists:
+            where = places.get(said.upper())
+            if where and shot:
+                shot.update(where=where[:2] + where[3:])
+            elif not where:
+                _put_place(places, line)
+        elif label in SHOT_FIELDS and shot:
+            value = seconds_of(said.lstrip('约大')) if SHOT_FIELDS[label] == 'seconds' else said
+            if value and SHOT_FIELDS[label] not in shot:
+                shot[SHOT_FIELDS[label]] = value
+                ended += value if SHOT_FIELDS[label] == 'seconds' else 0
+        if match and not label and not CUES.fullmatch(_name(match[1])) and match[4].strip():
+            begun = True
             beat = dict(kind='line', who=_name(match[1]), text=match[4].strip().strip('“”"「」'))
             how = match[2] or match[3]
             if how:
@@ -310,24 +405,83 @@ def parse_beats(text):
             continue
         for piece in (_pieces(line, ACTION_CHARS, SENTENCE) if len(line) > ACTION_CHARS else [line]):
             if piece.strip():
-                beats.append(dict(kind='action', text=piece.strip()))
-    first = beats[0] if len(beats) > 1 and beats[1]['kind'] == 'scene' else None
+                beats.append(dict(kind='action', text=piece.strip(), **({'framing': size} if size else {})))
+                begun = begun or bool(beats[0] is not beats[-1] and not _only_a_note(beats[-1]))
+    _settle(beats, people)
+    first = beats[0] if len(beats) > 1 and beats[1]['kind'] in ('scene', 'note') else None
     if first and first['kind'] == 'action' and len(first['text']) <= TITLE_CHARS and first['text'][-1] not in STOPS:
         first['title'] = True
     return beats
+
+
+def _put_place(places, line):
+    """Keep a line of the places' list by its label and by its name, as a shot's heading names it."""
+    found = layout.place(line)
+    if found:
+        label, name, time = found
+        places[name] = (time, name, line, layout.place_looks(line))
+        if label:
+            places[label] = places[name]
+
+
+def _settle(beats, people):
+    """What only the whole script tells: who 苏大山画外喊 is, who says a line under 台词： without a name, and whether a loose scene
+    heading has anything to shoot after it (without, it is a picture itself: 外景 城市夜景)."""
+    known = people | {b['who'] for b in beats if b['kind'] == 'line' and b['who']}
+    for index, beat in enumerate(beats):
+        if beat['kind'] == 'line' and beat['who'] is None:
+            before = next((b['text'] for b in reversed(beats[:index]) if b['kind'] in ('action', 'scene')), '')
+            named = [name for name in known if _named(name, before)]
+            beat['who'] = named[0] if len(named) == 1 else '旁白'
+        elif beat['kind'] == 'line':
+            # Somebody who says only this one line is known by what they do: 苏晴坐下。苏晴低声说：……
+            seen = {beat['who'][:n] for n in range(2, 5) if any(b['kind'] == 'action' and beat['who'][:n] in b['text'] for b in beats)}
+            found = layout.spoken_by(beat['who'], known | seen)
+            if found:
+                beat['who'] = found[0]
+                if found[1]:
+                    beat.setdefault('how', found[1])
+        elif beat.pop('loose', None):
+            after = next((b for b in beats[index + 1:] if not _only_a_note(b)), None)
+            if after is None or after['kind'] == 'scene' and not after.get('shot'):
+                beat.pop('where')
+                beat['kind'] = 'action'
 
 
 def speakers(beats):
     return list(dict.fromkeys(b['who'] for b in beats if b['kind'] == 'line'))
 
 
+def listed(beats):
+    """The people of the script's own list, who may never say a word."""
+    return list(dict.fromkeys(b['who'] for b in beats if b['kind'] == 'note' and b.get('who')))
+
+
 def is_voice(name):
-    return (name or '').strip().casefold() in VOICES
+    return (name or '').strip().casefold() in VOICES or layout.only_a_voice(name)
+
+
+def _heard_only(line):
+    """Whether nobody is seen saying a line: a voice, or somebody out of the picture."""
+    return is_voice(line['who']) or layout.off_screen(line.get('how')) and not _thought(line)
+
+
+def _thought(line):
+    """Whether somebody only thinks the line, or says it over their own picture ('seen', rows_from_shots): they are seen, and do not speak."""
+    return bool(line.get('seen')) or not is_voice(line['who']) and layout.thought(line.get('how'), line.get('line') or line.get('text') or '')
+
+
+def _silent(lines, seen):
+    """Who is in the picture (`seen`: what the script shows in it) with the lips closed while their own voice is heard, a thought or
+    a voice-over. Not somebody who also says a line there."""
+    aloud = {l['who'] for l in lines if not _heard_only(l) and not _thought(l)}
+    return [who for who in dict.fromkeys(l['who'] for l in lines if _thought(l) or layout.voice_over(l.get('how')) and _named(l['who'], seen))
+            if who not in aloud]
 
 
 def looks(beats, names):
     """What the script says a person looks like where they first appear: 许晴（二十六岁，短发……） -> that text."""
-    found = {}
+    found = {b['who']: b['look'] for b in beats if b['kind'] == 'note' and b.get('look')}
     for beat in beats:
         if beat['kind'] != 'action':
             continue
@@ -355,7 +509,7 @@ def split_beats(beats, limit=None):
     # A part of headings only says nothing to shoot: it goes with the next part.
     merged = []
     for part in parts:
-        if merged and all(b['kind'] == 'scene' for b in merged[-1]):
+        if merged and all(b['kind'] in ('scene', 'note') for b in merged[-1]):
             merged[-1] = merged[-1] + part
         else:
             merged.append(part)
@@ -419,7 +573,8 @@ def _numbered(beats, chinese):
 
 MIN_SHOT_SECONDS = 2
 ASKED_LINES = 12        # lines in one question: their descriptions fit the reply's 1500 tokens (28 did not)
-SHOT_LINES = 2          # spoken lines in one shot
+SHOT_LINES = 1          # spoken lines in one shot, where the script does not say that several are in one
+ONE_SHOT = 5            # the heading of a shot with a size of its own, or no more seconds than this, is of one shot and not of several
 PLACE_CHARS = 20        # a scene heading's words for the place are no longer than this
 PLACE_ENDS = prompts.CHINESE_PLACE + '家宅'       # what follows a word that ends so is not more of the place
 
@@ -483,13 +638,17 @@ def _ask_lines(beats, ask, names):
 
 
 def _shots(answers, beats, part, names=()):
-    """The lines of one question as shots. An action is a shot. A line someone says joins the shot before it when the
-    model has them in one shot: at most SHOT_LINES of them, and never over a scene heading."""
+    """The lines of one question as shots. An action is a shot. A line someone says joins the shot before it when that shows what
+    they do (somebody raises a hand and speaks: one shot, not two), or when the model has them in one shot: at most SHOT_LINES of
+    them, and never over a scene heading. What the script itself has under the heading of one shot is one shot."""
     heard = [dict(who=b['who'], line=b['text']) for b in part if b['kind'] == 'line']
     names = {*names, *speakers(part)}
-    shots = []
+    shots, whole, under = [], False, None
     for index, beat in enumerate(beats):
-        if beat['kind'] == 'scene' or _only_a_note(beat):
+        if beat['kind'] == 'scene':
+            whole, under = bool(beat.get('shot') and (beat.get('framing') or 0 < beat.get('seconds', 0) <= ONE_SHOT)), None
+            continue
+        if _only_a_note(beat):
             continue
         row, line = answers.get(index) or {}, beat['kind'] == 'line'
         text = re.sub(r'^\s*(?:\[[^\]]{1,8}\]\s*)+', '', _text(row.get('action')))     # "[line] KAI: ...", copied from the question
@@ -500,12 +659,15 @@ def _shots(answers, beats, part, names=()):
         elif not _all_seen(beat['text'], text, names):
             text = beat['text']
         before = shots[-1] if shots else None
-        if line and row.get('same') and before and before['beats'][-1] == index and before['said'] < SHOT_LINES:
+        joins = line and before and before['beats'][-1] == index and before['said'] < SHOT_LINES and (
+            row.get('same') or not before['said'] and _named(beat['who'], beats[index - 1]['text']) and not _heard_only(beat))
+        if joins or whole and under is before and before:
             before['beats'].append(index + 1)
-            before['said'] += 1
+            before['said'] += int(line)
             before['action'] = _then(before['action'], text) if text else before['action']
             continue
         shots.append(dict(beats=[index + 1], said=int(line), framing=row.get('framing') or 'Medium shot', action=text, camera=row.get('camera', '')))
+        under = shots[-1]
     return [{k: v for k, v in shot.items() if k != 'said'} for shot in shots]
 
 
@@ -580,14 +742,14 @@ def _all_seen(script, description, names=()):
 def _is_field(beat):
     """Whether an action beat is a field of the script with nothing to see, which tells about the scene: 时间：清晨."""
     match = LINE.match(beat['text']) if beat['kind'] == 'action' else None
-    return bool(match) and match[1].casefold() in NOT_SPEAKERS - SEEN_FIELDS
+    return bool(match) and _label(match[1]) in NOT_SPEAKERS - SEEN_FIELDS - PICTURE_LABELS
 
 
 def _only_a_note(beat):
     """Whether an action beat shows nothing: a field of the script (时间：清晨, 备注：……, 时间： with nothing after it), the
     title, a rule (---), or a cue (淡出, CUT TO:, （完）)."""
     if beat['kind'] != 'action':
-        return False
+        return beat['kind'] == 'note'
     words = re.sub(r'^[\W_]+|[\W_]+$', '', beat['text'])
     return (not words or bool(beat.get('title')) or bool(CUES.fullmatch(words)) or words.casefold() in NOT_SPEAKERS
             or _is_field(beat))
@@ -616,8 +778,16 @@ def _then(first, second):
 
 def _named(name, text):
     """Whether a known name appears in a shot's text. Only names of two characters or more are looked for: a
-    one-character name (林) is part of too many words (树林) and counts only as the speaker of a line."""
-    return len(name) >= 2 and name in text
+    one-character name (林) is part of too many words (树林) and counts only as the speaker of a line. A speaker in capitals is
+    written otherwise where they do something: ANNA is Anna there, and MR. COLE is Cole."""
+    if len(name) < 2 or name in text:
+        return len(name) >= 2
+    if not name.isupper() or not re.match('[A-Z]', name):
+        return False
+    bare = re.sub(r"^(?:MRS?|MS|MISS|DR|PROF|SIR|MADAM)\b\.?\s*", '', name) or name
+    # Somebody called by what they are is written small, after a word that points at them: ASSISTANT, an assistant.
+    return any(found[1] or found[2][0].isupper() for found in re.finditer(
+        r'(?<![A-Za-z])((?:an?|the|his|her|their|another)\s)?(%s)(?![A-Za-z])' % re.escape(bare), text, re.I))
 
 
 STOPS = '。！？!?.…'
@@ -660,7 +830,10 @@ def _speaking(lines, chinese, toward=None):
     """A description of a shot that only has someone speaking, in the script's language: who speaks, how when the
     script says (its words in brackets), and to whom."""
     side = 1 if chinese else 0
-    people = [w for w in dict.fromkeys(l['who'] for l in lines) if w and not is_voice(w)]
+    people = [l['who'] for l in lines if l['who'] and not _heard_only(l) and not _thought(l)]
+    people = list(dict.fromkeys(people))
+    if not people and any(map(_thought, lines)):
+        return ''               # rows_from_shots says it of them
     if len(people) > 1:
         return fill(SPEAKING_TWO[side], dict(first=people[0], second=people[1]))
     if not people:
@@ -674,23 +847,94 @@ def _speaking(lines, chinese, toward=None):
     return fill(pair[side], dict(who=people[0], how=how, toward=toward))
 
 
+def _new_place(beats, index):
+    """Whether the beat at `index` begins another scene: a heading does, a shot's heading only when it names another place."""
+    beat = beats[index]
+    if beat['kind'] != 'scene' or not beat.get('shot'):
+        return beat['kind'] == 'scene'
+    before = next((b for b in reversed(beats[:index]) if b['kind'] == 'scene' and (b.get('where') or not b.get('shot'))), None)
+    return bool(beat.get('where')) and (before is None or beat['where'] != before.get('where'))
+
+
 def _toward(lines, beats, numbers, names):
-    """Whom the shot's first speaker speaks to: a known name the line calls, else whoever speaks next to it in the
-    same scene (the line before, then the line after)."""
-    if not lines or is_voice(lines[0]['who']):
+    """Whom the shot's first speaker speaks to: a known name the line calls, when they are there or called at its beginning or end,
+    else whoever speaks next to it in the same scene (the line before, then the line after). Somebody who has yet to come in is
+    nobody to speak to."""
+    if not lines or _heard_only(lines[0]) or _thought(lines[0]):
         return None
-    who = lines[0]['who']
-    for name in names:
-        if name != who and not is_voice(name) and _named(name, lines[0]['line']):
-            return name
+    who, said = lines[0]['who'], lines[0]['line']
     first, last = min(numbers), max(numbers)
-    for around in (reversed(beats[:first - 1]), beats[last:]):
-        for beat in around:
-            if beat['kind'] == 'scene':
-                break
-            if beat['kind'] == 'line' and beat['who'] != who and not is_voice(beat['who']):
+    start = next((i for i in range(first - 1, -1, -1) if _new_place(beats, i)), 0)
+    end = next((i for i in range(last, len(beats)) if _new_place(beats, i)), len(beats))
+    there = lambda name, until: any(b.get('who') == name and not (b['kind'] == 'line' and _heard_only(b)) or b['kind'] == 'action' and _named(name, b['text'])
+                                      for b in beats[start:until])
+    bare = said.strip(QUOTES + STOPS + '，, ')
+    for name in names:
+        # Called by the whole name, 何小禾 by the given name alone (小禾，带我去仓库。), or 许晓 as 小许 when nobody else is a 许.
+        called = name if _named(name, said) else name[1:] if len(name) == 3 and CJK_TEXT.match(name) else ''
+        if (not called or called not in bare) and bare[:1] in ('小', '老', '阿') and bare[1:2] == name[:1] and sum(other[:1] == name[:1] for other in names) == 1:
+            called = bare[:2]
+        # Not 陈叔在哪？, which speaks of him to somebody else.
+        calls = called and re.search(r'^%s(?:$|[\s，,！!？?、…])|[\s，,！!？?、…]%s$' % (re.escape(called), re.escape(called)), bare)
+        if called and name != who and not is_voice(name) and (calls or called == name and there(name, last)):
+            return name
+    for at in (*range(first - 2, start - 1, -1), *range(last, end)):
+        beat = beats[at]
+        if beat['kind'] == 'line' and beat['who'] != who and not _heard_only(beat):
+            # After it: they come in first, and then speak.
+            comes = at >= last and any(b['kind'] == 'action' and _named(beat['who'], b['text']) for b in beats[last:at])
+            if not comes or there(beat['who'], last):
                 return beat['who']
-    return None
+    # Nobody else says a word here: whoever is there with them, when that is one person.
+    others = [name for name in names if name != who and not is_voice(name) and there(name, last)]
+    return others[0] if len(others) == 1 else None
+
+
+SIDE = r'(?:画面|镜头|最)?(左|右|中间|中央|正中)(?![手脚眼脸肩腿耳臂胳膝])'
+# Where somebody is, not what they hold there or look at: 刀放在右手, 看到左边的车 and 不在左边 say nothing of it.
+IS_ON = re.compile(r'[^把的将]{0,4}?(?<![看听见想说得找碰不没])[在从到坐站]' + SIDE)
+GOES = re.compile(r'(?:[走跑回退移挪冲站坐来][到向出]|离开|出门)(?:%s)?' % SIDE)      # without a side: no longer where they were
+
+
+def _sides(beats, names):
+    """{name: '左' | '右' | '中'} as the actions of the scene these beats end in say it last: 郑凯在左，右边的陈木生。 Who goes from one
+    side to the other is on the second, and who goes somewhere else is on none."""
+    start = next((i for i in range(len(beats) - 1, -1, -1) if _new_place(beats, i)), 0)
+    found = {}
+    people = '|'.join(re.escape(name) for name in sorted(names, key=len, reverse=True) if len(name) > 1)      # as _named: 林 is in 树林 too
+    for beat in beats[start:] if people else []:
+        if beat['kind'] != 'action':
+            continue
+        who = None
+        for clause, stop in re.findall(r'([^，,。；！？]+)([，,。；！？]?)', beat['text'][:400]):
+            # What stands before the first name is of who the clause before is about; what follows a name is of that one.
+            before, *parts = re.split('(%s)' % people, clause)
+            for name, words, said in [(who, before, False), *((name, words, True) for name, words in zip(parts[::2], parts[1::2]))]:
+                at = said and (re.search(r'(左|右|中间)[边侧]?的?$', before) or IS_ON.match(words))
+                before = words
+                if not name:
+                    continue
+                side = at and at[1]
+                for went in GOES.finditer(words):
+                    side = went[1]
+                    found.pop(name, None)
+                if side:
+                    found[name] = side.replace('正', '')[0]
+                who = name
+            if stop not in '，,':
+                who = None
+    return found
+
+
+def _sided(action, cast, beats, names):
+    """A description of somebody speaking, with who in it is on which side, where its words do not say so themselves. Without, two
+    people change places from one shot to the next."""
+    if not CJK_TEXT.search(action) or KANA.search(action):
+        return action
+    sides = _sides(beats, names)
+    told = _sides([dict(kind='action', text=action)], names)
+    words = [prompts.SIDES[sides[name]].format(who=name) for name in dict.fromkeys(cast) if name in sides and name not in told]
+    return _then(action, '，'.join(words)) if words else action
 
 
 def _cleaned(text, speakers):
@@ -771,26 +1015,57 @@ CLAUSES = re.compile(r'[，,。.;；！!？?、]+')
 WIDE = ('Long shot', 'Full shot')
 
 
+LETTERS_A_SECOND = 5     # how fast somebody speaks Chinese in a short drama, its stops not counted
+AFTER_WORDS = .3         # and how long the shot stays after the last of them
+SPOKEN_SHOT = 3          # the shortest shot somebody speaks Chinese in: after a word or two the other is still seen to take it in
+
+
 def _spoken_seconds(line):
-    """How long a line takes to say: about four Chinese characters a second, its stops counted as pauses, or two and a
-    half words."""
-    if CJK_TEXT.search(line):
-        return len(line) / 4
-    return len(line.split()) / 2.5
+    """How long a line takes to say, with the moment after it: in Chinese LETTERS_A_SECOND and AFTER_WORDS, none for somebody cut short
+    (不信我现在对天发——); in Japanese four characters a second, else two and a half words, and a second to react."""
+    if CJK_TEXT.search(line) and not KANA.search(line):
+        letters = len(re.findall(r'[^\W_]', line))
+        return letters / LETTERS_A_SECOND + (0 if line.rstrip(QUOTES + ' ').endswith(('—', '-')) else AFTER_WORDS)
+    return (len(line) / 4 if CJK_TEXT.search(line) else len(line.split()) / 2.5) + 1
+
+
+def _in_chinese(line):
+    return bool(CJK_TEXT.search(line['line'])) and not KANA.search(line['line'])
+
+
+def _said_seconds(lines, react=True):
+    """How long these lines take one after the other: a moment after each in Chinese, a second after the last otherwise (not with
+    `react` False: what the words alone need)."""
+    return sum(_spoken_seconds(l['line']) for l in lines) - sum(1 for l in (lines[:-1] if react else lines) if not _in_chinese(l))
 
 
 def _shot_seconds(given, lines, actions, description, size):
-    """The length of a shot the model gave none for, from the script: the lines read aloud and a second to react;
+    """The length of a shot the model gave none for, from the script: the lines read aloud (_spoken_seconds);
     a shot without lines a second and a half for each thing it shows (a clause of the script's action, else of the
     description), three to six seconds, a second more for a wide shot that sets the place."""
-    spoken = sum(_spoken_seconds(l['line']) for l in lines)
     if given:
-        return max(given, _half(spoken))
+        return max(given, _half(_said_seconds(lines, react=False)))
     clauses = len([c for c in CLAUSES.split(actions or description) if c.strip()])
     shown = min(max(1.5 * clauses, 3), 6) + (1 if size in WIDE and not lines else 0)
     if lines:
-        return _half(max(spoken + 1, MIN_SHOT_SECONDS, shown if actions else 0))
+        return _half(max(_said_seconds(lines), SPOKEN_SHOT if any(map(_in_chinese, lines)) else MIN_SHOT_SECONDS, shown if actions else 0))
     return _half(shown)
+
+
+def _share_out(total, lengths, least):
+    """The lengths of the shots under one heading, so that together they take the time the script gives them (镜1（约12秒）): each as
+    much longer or shorter as the others, none under what its words take, in half seconds. More when the words need more."""
+    shown, needed = sum(lengths), sum(least)
+    if shown <= total:
+        shares = [length * total / shown for length in lengths]
+    else:
+        room = max(0, total - needed) / max(shown - needed, .01)
+        shares = [low + (length - low) * room for length, low in zip(lengths, least)]
+    shares = [max(low, math.floor(share * 2) / 2) for share, low in zip(shares, least)]
+    while sum(shares) + .5 <= total:         # what the half seconds left over goes to the shots that are shortest for what they show
+        at = min(range(len(shares)), key=lambda i: shares[i] / lengths[i])
+        shares[at] += .5
+    return shares
 
 
 def _half(seconds):
@@ -798,7 +1073,7 @@ def _half(seconds):
     return math.ceil(seconds * 2) / 2
 
 
-def _size(given, lines, cast, opening):
+def _size(given, lines, cast, opening, acted=False):
     """The shot size. Measured on the local model: it answers a medium shot for most shots whatever they show (27 of
     36 on the test episode), and asked to choose by what the shot shows it groups the lines worse. So a medium shot
     is read as no choice and the size follows what the shot shows: someone speaking a medium close-up, the first shot
@@ -806,8 +1081,9 @@ def _size(given, lines, cast, opening):
     size the model answered stays."""
     if given != 'Medium shot':
         return given
-    if any(not is_voice(l['who']) for l in lines):
-        return 'Medium close-up'
+    if any(not _heard_only(l) for l in lines):
+        # Somebody who does something and speaks is seen doing it.
+        return given if acted else 'Medium close-up'
     if opening:
         return 'Full shot'
     if not cast:
@@ -856,44 +1132,92 @@ def scene_place(heading, names=()):
 
 
 def _placed(action, heading, names=()):
-    """What a shot shows with its scene's time and place before it, each only when the words do not have it yet."""
-    time, place = scene_place(heading or '', names)
+    """What a shot shows with its scene's time and place before it."""
+    return _place_before(action, heading, names)[0] + action
+
+
+def _place_before(action, heading, names=()):
+    """The scene's time and place as they stand before what a shot shows, each only when the words do not have it yet; and, where the place's
+    looks are among them, those words with and without the looks (shot_request leaves them out for a picture of the place)."""
+    time, place, *looks = heading if isinstance(heading, tuple) else scene_place(heading or '', names)
 
     def written(words):         # whole words where a language has them: "birthday" does not say it is day
         edge = '' if CJK_TEXT.search(words) else r'\b'
         return bool(re.search(edge + re.escape(words) + edge, action, re.I))
     place = '' if place and written(place) else place
     time = '' if time and written('夜' if time == '夜晚' else time) else time
-    where = [word for word in (time, place) if word]
-    if not where:
-        return action
-    chinese = bool(CJK_TEXT.search(where[0]))
-    words = prompts.PLACE_COMMA[chinese].join(where if chinese else where[::-1])
-    return prompts.PLACED[chinese] % (words[0].upper() + words[1:]) + action
+    # What the script's list says the place looks like: every shot is made on its own, and would have another door.
+    looks = ''.join(looks) if not any(map(written, looks)) else ''
+    chinese = bool(CJK_TEXT.search(time or place or looks))
+    where = [word for word in ((time, place, looks) if chinese else (place, looks, time)) if word]
+
+    def said(words):
+        words = prompts.PLACE_COMMA[chinese].join(words)
+        return prompts.PLACED[chinese] % (words[0].upper() + words[1:]) if words else ''
+    head = said(where)
+    return head, dict(said=head, plain=said([word for word in where if word is not looks])) if looks else None
+
+
+def _says_where(beats, before=None):
+    """What the last heading of these beats says of the time and the place (_placed), `before` without one."""
+    return next((b.get('where') or b['text'] for b in reversed(beats) if b['kind'] == 'scene' and (b.get('where') or not b.get('shot')
+                                                                                                     and SCENE.match(b['text'].lstrip('*_ ')))), before)
 
 
 def rows_from_shots(shots, beats, names, scene=None):
     """The model's shots -> table rows: the lines are the beats' own words; the cast are the speakers and the known
-    names in the shot's beats. scene: the heading of the scene the beats begin in, when it is not among them."""
-    rows = []
+    names in the shot's beats. scene: the heading of the scene the beats begin in, when it is not among them. What the heading
+    of a shot and the lines under it give (its length, size, camera, sound) is the shot's."""
+    rows, headed = [], {}
     heard = [dict(who=b['who'], line=b['text']) for b in beats if b['kind'] == 'line']
     for shot, numbers in zip(shots, _with_every_beat(shots, beats)):
         covered = [beats[n - 1] for n in numbers]
         lines = [dict(who=b['who'], line=b['text'], **({'how': b['how']} if b.get('how') else {})) for b in covered if b['kind'] == 'line']
+        # A voice-over of somebody who is in the scene is heard over their own picture.
+        start = next((i for i in range(min(numbers) - 1, -1, -1) if _new_place(beats, i)), 0)
+        seen = ' '.join(b['text'] for b in beats[start:max(numbers)] if b['kind'] == 'action')
+        lines = [dict(l, seen=True) if layout.voice_over(l.get('how')) and not is_voice(l['who']) and _named(l['who'], seen) else l for l in lines]
         text = ' '.join(b['text'] for b in covered if b['kind'] == 'action') + ' ' + shot.get('action', '')
         action = describe(shot.get('action'), covered, lines, heard, _toward(lines, beats, numbers, names))
-        # Everyone the description names is in the shot: a reference picture goes only to the cast.
-        cast = [l['who'] for l in lines if not is_voice(l['who'])]
-        cast += [name for name in names if not is_voice(name) and (_named(name, text) or _named(name, action))]
-        first = min(numbers)
-        opening = first == 1 or beats[first - 2]['kind'] == 'scene'
-        size = _size(framing(shot.get('framing', '')), lines, cast, opening)
         actions = ' '.join(b['text'] for b in covered if b['kind'] == 'action')
+        for who in _silent(lines, actions):
+            side = bool(CJK_TEXT.search(''.join(l['line'] for l in lines)))
+            face = layout.besides_voice(next(l.get('how') for l in lines if l['who'] == who))
+            action = (action.rstrip(STOPS + ' ') + '。.'[not side] + ' '[side:] if action else '') + fill(prompts.LIPS_CLOSED[side], dict(who=who)) + (prompts.PLACE_COMMA[side] + face if face else '')
+        # Everyone the description names is in the shot: a reference picture goes only to the cast.
+        cast = [l['who'] for l in lines if not _heard_only(l)]
+        cast += [name for name in names if not is_voice(name) and (_named(name, text) or _named(name, action))]
+        heard_only = [l['who'] for l in lines if _heard_only(l) and not is_voice(l['who']) and l['who'] not in cast]
+        first = min(numbers)
+        before = first - 2
+        while before >= 0 and beats[before]['kind'] == 'note':
+            before -= 1
+        # Under a shot's heading its fields stand before what is seen: 景别：近景.
+        fields = next((i for i in range(before, -1, -1) if not _only_a_note(beats[i])), None)
+        before = fields if fields is not None and beats[fields].get('shot') else before
+        opening = before < 0 or _new_place(beats, before)
+        given = next((framing(b['framing']) for b in covered if b['kind'] == 'action' and b.get('framing')), '')
+        size = given or _size(framing(shot.get('framing', '')), lines, cast, opening, bool(actions))
+        if lines:
+            action = _sided(action, cast, beats[:max(numbers)], names)
         seconds = _shot_seconds(seconds_of(shot.get('seconds')), lines, actions, action, size)
-        heading = next((b['text'] for b in reversed(beats[:first]) if b['kind'] == 'scene' and SCENE.match(b['text'].lstrip('*_ '))), scene)
-        rows.append(dict(framing=size, action=_placed(action, heading, names), lines=lines,
+        heading = next((i for i in range(first - 1, -1, -1) if beats[i]['kind'] == 'scene'), None)
+        if heading is not None and beats[heading].get('shot'):
+            headed.setdefault(heading, []).append(len(rows))
+        head, place = _place_before(action, _says_where(beats[:first], scene), names)
+        rows.append(dict(framing=size, action=head + action, **(dict(place=place) if place else {}),
+                         lines=[{key: l[key] for key in l if key != 'seen'} for l in lines],
                          seconds=seconds_of(max(seconds, MIN_SHOT_SECONDS)), cast=list(dict.fromkeys(cast)),
-                         camera=_text(shot.get('camera')), sound=''))
+                         camera=_text(shot.get('camera')), sound='', **(dict(heard=list(dict.fromkeys(heard_only))) if heard_only else {})))
+    for heading, of in headed.items():
+        given, row = beats[heading], rows[of[0]]
+        row['framing'] = framing(given.get('framing', '')) or row['framing']
+        if given.get('seconds'):
+            least = [max(_half(_said_seconds(rows[i]['lines'], react=False)), SHORTEST_SECONDS if len(of) == 1 else MIN_SHOT_SECONDS) for i in of]
+            for i, share in zip(of, _share_out(given['seconds'], [rows[i]['seconds'] for i in of], least)):
+                rows[i]['seconds'] = seconds_of(share)
+        if len(of) == 1:
+            row.update(camera=given.get('camera') or row['camera'], sound=given.get('sound') or row['sound'])
     return rows
 
 
@@ -907,18 +1231,18 @@ def plan_parts(text, ask, *, progress=None, stop=None, limit=None, skip=0, met=(
     go into its shots' prompts (its style), put into English with the first part asked. english=False: nothing is put
     into English here (the canvas does it once the rows are placed, canvas_script_routes)."""
     beats = parse_beats(text)
-    names = list(dict.fromkeys([*met, *speakers(beats)]))
+    names = list(dict.fromkeys([*met, *speakers(beats), *listed(beats)]))
     people = {name: dict(look=look) for name, look in looks(beats, names).items()}
     parts = split_beats(beats, limit)
     rows, scene = [], None
     for index, part in enumerate(parts):
         before = scene              # the scene this part begins in
-        scene = next((b['text'] for b in reversed(part) if b['kind'] == 'scene' and SCENE.match(b['text'].lstrip('*_ '))), scene)
+        scene = _says_where(part, scene)
         if index < skip:
             continue
         if stop is not None and stop():
             return rows, people, _problem('stopped')
-        if not any(b['kind'] != 'scene' for b in part):
+        if all(b['kind'] in ('scene', 'note') for b in part):
             found = []
         else:
             shots, problem = ask_part(part, ask, names=names)
@@ -935,14 +1259,27 @@ def plan_parts(text, ask, *, progress=None, stop=None, limit=None, skip=0, met=(
     return rows, people, None
 
 
+def _said_over(line):
+    """Whether the video model is told of the voice in words of its own (shot_request), not the script's."""
+    return _thought(line) or layout.voice_over(line.get('how'))
+
+
+def _in_parts(action, place):
+    """The description as it is put into English: what stands before it of its place with and without the looks, and the rest, each by
+    itself; whole where its place has no looks, or the words were changed since."""
+    if isinstance(place, dict) and _text(place.get('said')) and action.startswith(place['said']):
+        return [place['said'], _text(place.get('plain')), action[len(place['said']):]]
+    return [action]
+
+
 def prompt_texts(rows, people=None, names=()):
     """What a breakdown wrote that goes into a shot's prompt and is not English yet: descriptions, camera moves, how a
     line is said, the names and the people's looks."""
     from .prompt_english import needs
     texts = list(names)
     for row in rows:
-        texts += [row.get('action') or '', row.get('camera') or '']
-        texts += [line.get('how') or '' for line in row.get('lines') or []]
+        texts += [*_in_parts(row.get('action') or '', row.get('place')), row.get('camera') or '']
+        texts += [line.get('how') or '' for line in row.get('lines') or [] if not _said_over(line) or layout.besides_voice(line['how'])]
         texts += [line.get('who') or '' for line in row.get('lines') or []]
     texts += [person.get('look') or '' for person in (people or {}).values()]
     return [t for t in dict.fromkeys(texts) if needs(t)]
@@ -965,20 +1302,78 @@ def _problem(code):
 
 
 # Names and the cast library ---------------------------------------------------------------------------------
+# Writing whose words have no space between them, or whose endings are joined on: Chinese, Japanese, Korean, Thai.
+RUNS_ON = re.compile('[\u0e00-\u0e7f\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]')
+
+
+def _spelled(text):
+    """A name as it is looked for inside another: casefold, its words kept apart."""
+    text = unicodedata.normalize('NFKC', text or '').casefold()
+    return ' '.join(''.join(' ' if unicodedata.category(c)[0] in 'PZSC' else c for c in text).split())
+
+
+def _within(name, other):
+    """Whether `name` stands in `other` (both _spelled): as whole words where words are kept apart by spaces (Ann is not in
+    Joanna), anywhere in writing that runs on."""
+    joined = lambda a, b: all(c.isalnum() and not RUNS_ON.match(c) for c in (a, b))
+    at = other.find(name)
+    while at >= 0:
+        end = at + len(name)
+        if not (at and joined(other[at - 1], name[0])) and not (end < len(other) and joined(name[-1], other[end])):
+            return True
+        at = other.find(name, at + 1)
+    return False
+
+
+NICKNAMES_ASKED, NICKNAMES_KNOWN = 12, 60       # people of a script asked about at once, and characters named in the question
+
+
+def nicknames(names, cast_rows, ask, looks=None):
+    """{name: the character of the library it may be a nickname of}, as the model that breaks the script down sees it; a
+    person is asked before anything is linked. names: those match_names found nobody for. One that several cards go by is
+    not among the answers: which of them it is, only the person knows."""
+    from .agent import builtin_director
+    cards = [r for r in cast_rows if isinstance(r, dict) and r.get('id') and r.get('name') and r.get('kind') == 'character'][:NICKNAMES_KNOWN]
+    names = [n for n in names if _text(n) and not is_voice(n) and len(_near(n, cards)) < 2][:NICKNAMES_ASKED]
+    called = {}
+    for card in cards:
+        called.setdefault(card['name'], card)
+    if not names or not called:
+        return {}
+    chinese = bool(CJK_TEXT.search(''.join(names))) and not KANA.search(''.join(names))
+    people = '\n'.join('%d. %s' % (n, name + (' (%s)' % looks[name][:80] if (looks or {}).get(name) else '')) for n, name in enumerate(names, 1))
+    shape = dict(type='object', additionalProperties=False, required=['people'], properties=dict(people=dict(
+        type='array', minItems=len(names), maxItems=len(names), items=dict(type='string', enum=[*called, 'nobody']))))
+    answer = builtin_director._ask(ask, prompts.NICKNAMES[chinese] % (('、' if chinese else ', ').join(called), people), [], shape)
+    return {name: called[who]['id'] for name, who in zip(names, (answer or {}).get('people') or []) if who in called}
+
+
+def _near(name, cards):
+    """The cards with a name that contains this one or is contained in it, or that goes by it too."""
+    word, said = _plain(name), _spelled(name)
+    return list(dict.fromkeys(r['id'] for r in cards for one in (r['name'], *(r.get('also') or [])) if len(_plain(one)) >= 2
+                              and (word == _plain(one) or _within(said, _spelled(one)) or _within(_spelled(one), said)))) if len(word) >= 2 else []
+
+
 def match_names(names, cast_rows):
     """Each name -> the id of the cast card it is, or None. Same name first (case, width, spaces and punctuation
-    ignored), then the one card whose name contains it or is contained in it (two characters or more). Characters
-    are preferred over settings and props of the same name."""
+    ignored), then the one card that also goes by it, then the one card with a name that contains it or is contained in it (two
+    characters or more, whole words). Characters are preferred over settings and props of the same name."""
     order = {'character': 0, 'setting': 1, 'prop': 2}
-    cards = sorted((r for r in cast_rows if isinstance(r, dict) and r.get('id') and r.get('name')),
+    cards = sorted((r for r in cast_rows if isinstance(r, dict) and r.get('id') and r.get('name') and r.get('kind') != 'image'),
                    key=lambda r: order.get(r.get('kind'), 3))
     plain = [(_plain(r['name']), r['id']) for r in cards]
     found = {}
     for name in names:
         word = _plain(name)
         same = next((identity for card, identity in plain if word and card == word), None)
+        if same is None and word:
+            known = [r['id'] for r in cards if word in map(_plain, r.get('also') or [])]
+            if known:
+                found[name] = known[0] if len(known) == 1 else None
+                continue
         if same is None and len(word) >= 2:
-            near = list(dict.fromkeys(identity for card, identity in plain if len(card) >= 2 and (word in card or card in word)))
+            near = _near(name, cards)
             same = near[0] if len(near) == 1 else None
         found[name] = same
     return found
@@ -1006,6 +1401,26 @@ def _links(document):
 def script_settings(card):
     settings = (card.get('settings') or {}).get('script')
     return dict(settings) if isinstance(settings, dict) else {}
+
+
+def script_sources(document, script):
+    """The text cards linked into a script card, in the links' order; while there is one, the script is theirs."""
+    cards, found = _cards(document), []
+    for link in sorted(_links(document), key=lambda link: link.get('order') or 0):
+        if (link.get('to') or {}).get('card') != script.get('id') or link.get('use') != 'prompt' or link.get('enabled') is False:
+            continue
+        source = cards.get((link.get('from') or {}).get('card'))
+        if source is not None and source.get('type') in ('text', 'enhance') and source not in found:
+            found.append(source)
+    return found
+
+
+def script_words(document, script):
+    """What a script card is broken down from: the words of the text cards linked into it, else its own."""
+    sources = script_sources(document, script)
+    if not sources:
+        return script.get('text') or ''
+    return '\n\n'.join(words for words in ((source.get('text') or '').strip() for source in sources) if words)
 
 
 def _made(prompt, shot):
@@ -1080,6 +1495,104 @@ def _where_they_were(order, same, old_order, left, shots):
     return [entry for number in range(len(order) + 1) for entry in [*before.get(number, []), *order[number:number + 1]]]
 
 
+def _cast_card(identity, library, cast_cards):
+    """A card of the canvas for a card of the library, its place still to be given (rect has its size alone)."""
+    row = (cast_cards or {}).get(library)
+    card = dict(id=identity, type='cast', ref='cast:' + library, z=0, **canvas_cast.look(row))
+    card['rect'] = card_size(card)
+    if (row or {}).get('name'):
+        card['title'] = row['name']
+    return card
+
+
+def _taken(document):
+    """Every id a new card or link must not take."""
+    trash = document.get('trash') or {}
+    return (set(_cards(document)) | set(trash if isinstance(trash, dict) else (t.get('id') for t in trash))
+            | {link['id'] for link in _links(document)})
+
+
+def unmet_names(document):
+    """The people of the canvas's shots no library card was found for, in order of first use."""
+    shots = ((card.get('settings') or {}).get('shot') for card in _cards(document).values() if card.get('type') == 'shot')
+    return list(dict.fromkeys(name for shot in shots if isinstance(shot, dict) for name in shot.get('names') or []))
+
+
+def people_of(row):
+    """The people of a row, those who are only heard in it after the ones who are seen."""
+    return [*(row.get('cast') or []), *(row.get('heard') or [])]
+
+
+def _their_links(row, names, matches, cast_cards):
+    """{library card: how it is linked} of these people of a shot: one who is seen with the pictures, one who is only heard (`heard`) for the
+    voice alone, where the card has one."""
+    heard = set(row.get('heard') or [])
+    uses = {matches[name]: 'reference' for name in names if matches.get(name) and name not in heard}
+    alone = [matches[name] for name in names if matches.get(name) and name in heard]
+    rows = cast_cards or {}         # as the library lists them (agent/cast.row_view): `voice` says whether there is one
+    return uses | {library: 'sound' for library in alone if library not in uses and (rows.get(library) or {}).get('voice')}
+
+
+def _cast_link(identity, source, card, use, order):
+    return dict(op='link', link={'id': identity, 'from': dict(card=source, port='out'), 'to': dict(card=card, port=use), 'use': use, 'order': order})
+
+
+def parted(document, steps):
+    """{name: library cards it was linked to by join_ops and taken back from}. `steps`: CanvasStore.taken_back."""
+    out, cards = {}, _cards(document)
+    for before, after in steps:
+        made = {entry['id']: entry['value'] for entry in after if entry['area'] == 'cards' and isinstance(entry['value'], dict)}
+        names = lambda entries: {name for entry in entries if entry['area'] == 'cards' and isinstance(entry['value'], dict)
+                                 for name in ((entry['value'].get('settings') or {}).get('shot') or {}).get('names') or []}
+        sources = {entry['value']['from']['card'] for entry in after if entry['area'] == 'links' and isinstance(entry['value'], dict)}
+        refs = {str((made.get(source) or cards.get(source) or {}).get('ref') or '') for source in sources}
+        for name in names(before) - names(after):
+            out.setdefault(name, set()).update(ref[len('cast:'):] for ref in refs if ref.startswith('cast:'))
+    return out
+
+
+def join_ops(document, matches, cast_cards=None):
+    """The operations that link the people of a table to the library cards found for them since it was made. `matches`: name ->
+    library card. Every shot that waits for one of them gets its link, one changed by hand or generated too; nothing else of it
+    changes but the note that the name has no card. A library card that is not on the canvas is put above its script."""
+    cards, taken, links, ops = _cards(document), _taken(document), _links(document), []
+    on_canvas = {c.get('ref'): identity for identity, c in cards.items() if c.get('type') == 'cast' and c.get('ref')}
+    scripts = {identity: next((s for s in cards.values() if script_settings(s).get('segment') == segment.get('id')), None)
+               for segment in document.get('segments') or [] for identity in segment.get('cards') or []}
+    boxes = [card_box(card) for card in cards.values()]
+
+    def put(library, shot):
+        card = _cast_card(_new_id('k', taken), library, cast_cards)
+        beside, size = scripts.get(shot['id']), card['rect']
+        near = card_box(beside or shot)
+        x, y = near['x'] + (near['w'] + MARGIN if beside else 0), near['y'] - size['h'] - GAP
+        while over := [b for b in boxes if x < b['x'] + b['w'] and b['x'] < x + size['w'] and y < b['y'] + b['h'] and b['y'] < y + size['h']]:
+            x = max(b['x'] + b['w'] for b in over) + GAP
+        card['rect'] = dict(x=x, y=y, **size)
+        boxes.append(card['rect'])
+        ops.append(dict(op='add', card=card))
+        return card['id']
+
+    for identity, card in cards.items():
+        settings = card.get('settings') or {}
+        shot = settings.get('shot') if card.get('type') == 'shot' else None
+        if not isinstance(shot, dict) or not any(matches.get(name) for name in shot.get('names') or []):
+            continue
+        mine = [link for link in links if (link.get('to') or {}).get('card') == identity and link.get('use') in ('reference', 'sound')]
+        linked, order = {(link['from']['card'], link['use']) for link in mine}, max((link.get('order') or 0 for link in mine), default=-1) + 1
+        for library, use in _their_links(shot, shot['names'], matches, cast_cards).items():
+            if 'cast:' + library not in on_canvas:
+                on_canvas['cast:' + library] = put(library, card)
+            source = on_canvas['cast:' + library]
+            if not {(source, 'reference'), (source, use)} & linked:
+                ops.append(_cast_link(_new_id('l', taken), source, identity, use, order))
+                order += 1
+        left = [name for name in shot['names'] if not matches.get(name)]
+        shot = {key: value for key, value in shot.items() if key != 'names'} | (dict(names=left) if left else {})
+        ops.append(dict(op='update', id=identity, set=dict(settings=dict(settings, shot=shot))))
+    return ops
+
+
 def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, append=False, parts=None):
     """The operations that make the table: one atomic change, so one undo takes the whole breakdown back.
 
@@ -1094,9 +1607,7 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
     if script is None or script.get('type') != 'script':
         raise ValueError('not a script card')
     meta = script_settings(script)
-    taken = set(cards) | set((document.get('trash') or {}) if isinstance(document.get('trash'), dict)
-                             else (t.get('id') for t in document.get('trash') or []))
-    taken |= {l['id'] for l in _links(document)}
+    taken = _taken(document)
     segments = document.get('segments') or []
     ops, kept = [], []
     old = next((s for s in segments if s.get('id') == meta.get('segment')), None)
@@ -1121,7 +1632,7 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
     left = sx + sw + MARGIN
     # Cast cards already on the canvas, by the library card they show.
     on_canvas = {c.get('ref'): identity for identity, c in cards.items() if c.get('type') == 'cast' and c.get('ref')}
-    needed = list(dict.fromkeys(m for row in rows for m in (matches.get(n) for n in row.get('cast') or []) if m))
+    needed = list(dict.fromkeys(m for row in rows for m in _their_links(row, people_of(row), matches, cast_cards)))
     cast_card = {}
     placed = deep = 0      # how far right and down the ones put down here reach
     for library in needed:
@@ -1131,12 +1642,9 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
             continue
         identity = _new_id('k', taken)
         cast_card[library] = identity
-        card = dict(id=identity, type='cast', ref=ref, z=0, **canvas_cast.look((cast_cards or {}).get(library)))
-        size = card_size(card)
+        card = _cast_card(identity, library, cast_cards)
+        size = card['rect']
         card['rect'] = dict(x=left + placed, y=sy, **size)
-        title = ((cast_cards or {}).get(library) or {}).get('name')
-        if title:
-            card['title'] = title
         ops.append(dict(op='add', card=card))
         placed, deep = placed + size['w'] + GAP, max(deep, size['h'])
     top = sy + (max(deep, card_size(dict(type='cast'))['h']) + GAP * 2 if needed else 0)
@@ -1208,21 +1716,26 @@ def breakdown_ops(document, script_id, rows, matches, *, now, cast_cards=None, a
             continue
         row, settings = made
         identity = _new_id('s', taken)
-        unknown = [n for n in row.get('cast') or [] if not matches.get(n)]
+        unknown = [n for n in people_of(row) if not matches.get(n)]
         if unknown:
             settings['shot']['names'] = unknown
+        if row.get('heard'):
+            settings['shot']['heard'] = list(row['heard'])
+        if row.get('place'):
+            settings['shot']['place'] = dict(row['place'])
         ops.append(dict(op='add', card=new_card(dict(id=identity, type='shot', z=0, settings=settings,
                                                      rect=place(slot, card_size(dict(type='shot', settings=settings)))))))
         slot += 1
-        for link_order, library in enumerate(dict.fromkeys(matches.get(n) for n in row.get('cast') or [] if matches.get(n))):
-            ops.append(dict(op='link', link={'id': _new_id('l', taken), 'from': dict(card=cast_card[library], port='out'),
-                                             'to': dict(card=identity, port='reference'), 'use': 'reference', 'order': link_order}))
+        for link_order, (library, use) in enumerate(_their_links(row, people_of(row), matches, cast_cards).items()):
+            ops.append(_cast_link(_new_id('l', taken), cast_card[library], identity, use, link_order))
         final.append(identity)
     group = dict(id=segment_id, title=(old or {}).get('title'), cards=final)
     if (old or {}).get('production') is not None:
         group['production'] = old['production']
     ops.append(dict(op='group', segment=group))
-    meta.update(segment=segment_id, broken_at=now, source=digest(script.get('text') or ''))
+    if not meta.get('segment'):
+        meta.setdefault('size', dict(w=box['w'], h=box['h']))     # the shots stand beside it as it is drawn now
+    meta.update(segment=segment_id, broken_at=now, source=digest(script_words(document, script)))
     if parts is not None:
         meta.update(parts_done=parts[0], parts_total=parts[1])
     else:
@@ -1307,13 +1820,17 @@ def shot_request(document, card_id, cast_views, words=None):
     fields = settings.get('shot')
     if not isinstance(fields, dict):
         return None
-    characters, names, carried = {}, {}, {}
+    characters, names, carried, others = {}, {}, {}, []
     for view in cast_views or []:
         name = _text((view or {}).get('name'))
         if not name or name in characters:
             continue
         characters[name] = dict(name=name, **({'look': _text(view['description'])} if view.get('description') else {}))
+        others.append(dict(handle=name, also=view.get('also')))
         names[_plain(name)], carried[name] = name, {key: view[key] for key in ('kind', 'shown', 'heard') if key in view}
+    from .agent.cast_mention import other_handles
+    for called, name in other_handles(others).items():
+        names.setdefault(_plain(called), name)
     lines = []
     for line in fields.get('lines') or []:
         if not isinstance(line, dict) or not _text(line.get('line')):
@@ -1321,8 +1838,21 @@ def shot_request(document, card_id, cast_views, words=None):
         who = _text(line.get('who')) or VOICE_OVER
         key = names.get(_plain(who), who)
         characters.setdefault(key, dict(name=key))
-        lines.append(dict(who=key, line=_text(line['line']), **({'how': _text(line['how'])} if line.get('how') else {})))
-    shot = dict(action=_text(settings.get('prompt') if words is None else words), lines=lines, cast=[k for k in characters if k != VOICE_OVER])
+        how = _text(line.get('how'))
+        if _said_over(dict(line, who=who)):
+            closed = _silent([dict(line, who=who)], _text(settings.get('prompt') if words is None else words))
+            if closed or not layout.besides_voice(how):
+                how = prompts.OVER_THE_PICTURE + (prompts.ITS_LIPS_CLOSED if closed else '')
+        lines.append(dict(who=key, line=_text(line['line']), **({'how': how} if how else {})))
+    action = _text(settings.get('prompt') if words is None else words)
+    parts = _in_parts(action, fields.get('place'))
+    if len(parts) > 1:
+        # A picture of the place says what it looks like: the words do not say it as well.
+        from .prompt_english import english
+        seen = any(view.get('kind') == 'setting' and view.get('shown') for view in carried.values())
+        head, rest = (english(part.strip()).strip() for part in (parts[1] if seen else parts[0], parts[2]))
+        action = head + (' ' if head and rest and head[-1] != '。' else '') + rest
+    shot = dict(action=action, lines=lines, cast=[k for k in characters if k != VOICE_OVER])
     for name in ('framing', 'camera', 'sound'):
         if _text(fields.get(name)):
             shot[name] = framing(fields[name]) if name == 'framing' else _text(fields[name])
@@ -1400,7 +1930,7 @@ def shot_frame(document, card_id, cast_views, rows, names):
         return None
     play, shot = request
     kept = dict(play={key: value for key, value in play.items() if key != 'shots'}, shot=shot, names=list(names),
-                **({'rows': [dict(row, cast={key: row['cast'][key] for key in ('id', 'name', 'setting', 'prop') if key in row['cast']})
+                **({'rows': [dict(row, cast={key: row['cast'][key] for key in ('id', 'name', 'also', 'setting', 'prop') if key in row['cast']})
                              if row.get('cast') else row for row in rows]} if rows else {}))
     if size(kept) > FRAME_BYTES:    # without what the people look like, which can be long: the pictures say it
         plain = {who: {key: value for key, value in person.items() if key != 'look'} for who, person in play['characters'].items()}

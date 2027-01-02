@@ -56,6 +56,11 @@ SHORT_PASS = 16   # a configured easycache-av pass of at most this many steps (ç
 SHORT_THRESHOLD = .30  # measured: 5 of 16 steps reused, 26 dB against the same 16 steps run in full (0.2 reused 3)
 
 
+def is_plugins(config):
+    """Whether a step_cache is the name of a file that a plugin brought (plugin_code)."""
+    return isinstance(config, str) and config.startswith('plugin:')
+
+
 def requested(config=None):
     """Resolve (kind, threshold, source); a nonempty experiment overrides config."""
     value = os.environ.get('FREEVIDEO_STEP_CACHE', '').strip()
@@ -66,6 +71,8 @@ def requested(config=None):
         return kind, float(threshold) if threshold else DEFAULTS[kind], 'environment'
     if config is None:
         return None
+    if is_plugins(config):
+        return config, None, 'plugin'
     if config not in DEFAULTS:
         raise ValueError('Unknown step_cache %r; use one of %s' % (config, ', '.join(DEFAULTS)))
     return config, DEFAULTS[config], 'config'
@@ -239,6 +246,8 @@ PAIRS = ('previous', 'prev_input', 'prev_diff', 'prev_out')
 def snapshot(cache):
     """The state after a completed step, on the CPU: with it a pass continued after that step decides every later
     step as the uninterrupted pass does."""
+    if is_plugins(cache.kind):
+        return cache.saved()
     import torch
 
     def plain(value):
@@ -253,6 +262,8 @@ def snapshot(cache):
 
 def restore(cache, value, device):
     """Put a snapshot back into a fresh cache of the same kind, threshold and pass length."""
+    if is_plugins(cache.kind):
+        return cache.restore(value)
     import torch
     if not isinstance(value, dict) or (value.get('kind'), value.get('threshold'), value.get('steps')) != (
             cache.kind, cache.threshold, cache.steps):
@@ -277,6 +288,10 @@ def plan(config, steps):
 def begin_pass(transformer, steps, config=None, *, offloader=None, disabled_reason=None):
     """Attach fresh state for this sampling pass; refinement never calls this."""
     wanted = plan(config, steps)
+    if wanted and wanted[2] == 'plugin':
+        from .step_cache_plugin import begin
+        transformer._freevideo_step_cache = begin(wanted[0], steps, offloader=offloader, disabled_reason=disabled_reason)
+        return transformer._freevideo_step_cache
     transformer._freevideo_step_cache = (StepCache(wanted[0], wanted[1], steps, source=wanted[2],
         offloader=offloader, disabled_reason=disabled_reason) if wanted else None)
     return transformer._freevideo_step_cache
@@ -288,4 +303,6 @@ def end_pass(transformer):
     if cache is None:
         return None
     cache.offloader = None
+    if is_plugins(cache.kind):
+        cache.ended()
     return cache.stats()

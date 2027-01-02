@@ -29,6 +29,21 @@
         "tr": "Kişiyi resimden ayır",
         "uk": "Вирізати людину із зображення"
       },
+      "note": {
+        "en": "Use your own image, then choose \"Generate\".",
+        "zh-Hans": "换成自己的图片，点“生成”。",
+        "zh-Hant": "換成自己的圖片，點一下「生成」。",
+        "de": "Verwenden Sie Ihr eigenes Bild und wählen Sie „Generieren“.",
+        "es": "Use su propia imagen y elija \"Generar\".",
+        "fr": "Utilisez votre propre image, puis choisissez « Générer ».",
+        "pt-BR": "Use sua própria imagem e escolha \"Gerar\".",
+        "id": "Gunakan gambar Anda sendiri, lalu pilih “Hasilkan”.",
+        "it": "Usare una propria immagine, poi scegliere “Genera”.",
+        "pl": "Użyj własnego obrazu i wybierz „Generuj”.",
+        "ru": "Возьмите свое изображение и нажмите «Создать».",
+        "tr": "Kendi görselinizi kullanın ve “Üret” düğmesine basın.",
+        "uk": "Візьміть своє зображення й натисніть «Згенерувати»."
+      },
       "picture": "workflows/person.webp",
       "media": {
         "c0": {

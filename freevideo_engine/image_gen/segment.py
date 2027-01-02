@@ -176,7 +176,9 @@ class VideoTracker:
 
     def _run_frame(self, frames, idx, out_dict, points=None, reverse=False):
         """One track_step; returns the output with tensors offloaded to CPU, and the mask logits."""
+        from .. import room     # not above: the page process reads this module, without PyTorch
         m = self.model
+        room.beat('track', idx, 'frame')
         backbone = m.forward_image(self._image(frames[idx]))
         _, feats, pos, sizes = m._prepare_backbone_features(backbone)
         out = m.track_step(
@@ -241,22 +243,36 @@ def point_tracker(model_root=None, device=None):
     """`tracker(pictures, prompts)` for region_video.frame_masks: follows the selected point(s) through a part.
 
     The weights are the installed `segment` pack file. The model runs on the GPU when there is one (or on `device`) and is
-    released (with its cached memory) as soon as the part is followed, so the sampler finds the card free.
+    released (with its cached memory) as soon as the part is followed, so the sampler finds the card free. It takes no
+    more of the card than there is for it (room); where that is too little, the processor does the part.
     """
     def track(pictures, prompts, keep=None):
         import gc
         import torch
         from . import image_pack
+        from .. import room
         from ..paths import installed_model_root
         row = image_pack.rows(group='segment')[0]
         checkpoint = image_pack.target(row, model_root or installed_model_root())
-        where = device or ('cuda' if torch.cuda.is_available() else 'cpu')
-        tracker = VideoTracker(checkpoint, where)
-        try:
-            return tracker.track(pictures, prompts, keep)
-        finally:
-            del tracker
+
+        def on(where):
+            tracker = VideoTracker(checkpoint, where)
+            try:
+                return tracker.track(pictures, prompts, keep)
+            finally:
+                del tracker
+                gc.collect()
+                if where == 'cuda':
+                    torch.cuda.empty_cache()
+        if device != 'cpu' and torch.cuda.is_available():
+            try:
+                with room.limited(keep=2**28), room.pace.guard():
+                    return on('cuda')
+            except Exception as error:
+                if not (room.card_full(error) or isinstance(error, room.pace.Stopped)):
+                    raise
+            # Out of the handler: until it ends, the error holds the model on the card.
             gc.collect()
-            if where == 'cuda':
-                torch.cuda.empty_cache()
+            torch.cuda.empty_cache()
+        return on('cpu')
     return track

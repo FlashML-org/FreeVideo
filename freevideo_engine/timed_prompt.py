@@ -18,6 +18,9 @@ TIME = re.compile(r'^[ \t　]*([0-9]{1,3}):([0-5][0-9])(?:\.([0-9]{1,3}))?'
                   r'(?:[ \t　]*[-\u2013\u2014~\uff5e\u301c\u5230\u81f3][ \t　]*[0-9]{1,3}:[0-5][0-9](?:\.[0-9]{1,3})?(?![0-9])[:：]?)?'
                   r'(?![0-9.:])[ \t　]*(.*)$')
 LOOSE = re.compile(r'^[ \t　]*[0-9]{1,3}:[0-9]{1,2}(?![0-9:])')
+# The shape of the picture at the start of a line ("9:16 vertical", "16:9, film grain"): no time, unless the times before it lead up to it.
+SHAPE = re.compile(r'^[ \t　]*(1:1|16:9|9:16|4:3|3:4|3:2|2:3|4:5|5:4|21:9|9:21|2:1|1:2|16:10)(?![0-9.:]|[ \t　]*[-\u2013\u2014~\uff5e\u301c\u5230\u81f3][ \t　]*[0-9])')
+LEADS_UP = 30            # seconds
 SPEECH = re.compile(r'^@?([^:：' + SP + r'][^:：]{0,11}?)[ \t　]*[:：][ \t　]*([^' + SP + r'].*)$')
 NAME_BREAK = re.compile(r'[,.;!?，。；！？]')
 WRITTEN = re.compile(r'\[Shot [0-9]+\]|\bAt [0-9]{2,}:[0-9]{2}\.[0-9]{3}', re.ASCII)
@@ -269,15 +272,32 @@ def sentence(words):
     return words + ('。' if CJK.search(words) else '.')
 
 
+def shape_lines(rows):
+    """The places in `rows` (the lines of a text) of those that begin with the shape of the picture."""
+    found, before = set(), None
+    for index, row in enumerate(rows):
+        shape, time = SHAPE.match(row), TIME.match(row)
+        minutes, seconds = map(int, (shape.group(1).split(':') if shape else time.groups()[:2] if time else (0, 0)))
+        at = minutes * 60 + seconds
+        if shape and (before is None or not 0 < at - before <= LEADS_UP):
+            found.add(index)
+        elif time:
+            before = at
+    return found
+
+
 def parse(text, cut_words=()):
     """(head lines, timed lines, errors); a timed line is {n, ms, kind, who, words}. `cut_words`: the language's own
     words for a new shot, besides "Cut" and "切" (language_keywords(tag)['cut'] in freevideo_engine/i18n.py)."""
     head, lines, errors = [], [], []
     CUT, CUT_BARE = _cuts(tuple(keyword_list(cut_words)))
-    for n, raw in enumerate(re.split(r'\r\n|\r|\n', text), 1):
-        found = TIME.match(raw)
+    rows = re.split(r'\r\n|\r|\n', text)
+    shapes = shape_lines(rows)
+    for n, raw in enumerate(rows, 1):
+        shape = n - 1 in shapes
+        found = None if shape else TIME.match(raw)
         if not found:
-            if LOOSE.match(raw):
+            if not shape and LOOSE.match(raw):
                 errors.append({'line': n, 'code': 'bad_time'})
             elif raw.strip(SPACES):
                 head.append(raw.strip(SPACES))

@@ -37,7 +37,9 @@ def digest(path):
 USED = []
 # All kinds together, unless Settings says otherwise.
 DEFAULT_LIMIT = 2 * 10 ** 9
-MAX_ENTRIES = 16384
+MAX_ENTRIES = 200_000
+# A limit above this leaves the disk ROOM: the videos need it more than the cache does.
+LARGE_LIMIT, ROOM = 20 * 10 ** 9, 10 * 10 ** 9
 LARGEST = 128 * 2 ** 20
 # An input being written here, before it has its name; one this old belongs to no run any more.
 STAGED = re.compile(r'(?:refined-)?[0-9a-f]{32}\.partial')
@@ -172,6 +174,8 @@ class InputCache:
             return False
         self.root.mkdir(parents=True, exist_ok=True)
         if disk_space.free_bytes(self.root) < size + 2**30:
+            self.prune()        # a large cache gives way first
+        if disk_space.free_bytes(self.root) < size + 2**30:
             self.note = 'Low disk space; existing caches retained, new input not cached'
             self._not_kept(source, move)
             return False
@@ -227,6 +231,22 @@ class InputCache:
                     if STAGED.fullmatch(path.name) and path.is_file() and time.time() - path.stat().st_mtime > STRAY_SECONDS:
                         path.unlink()
 
+    def _held(self):
+        """The bytes of all files here and the number of receipts, from the folders alone."""
+        size = count = 0
+        def entries(folder):
+            with contextlib.suppress(OSError), os.scandir(folder) as found:
+                yield from found
+        for kind in entries(self.base):
+            for identity in entries(kind.path) if kind.is_dir(follow_symlinks=False) else ():
+                for item in entries(identity.path) if identity.is_dir(follow_symlinks=False) else ():
+                    if item.name.endswith('.json'):
+                        count += not item.name.endswith('.previous.json')
+                    else:
+                        with contextlib.suppress(OSError):
+                            size += item.stat(follow_symlinks=False).st_size
+        return size, count
+
     def evict(self, receipt):
         """Remove one receipt, its earlier copies and its file when no other receipt names it."""
         from .private_store import evict
@@ -242,6 +262,15 @@ class InputCache:
         self._clear_strays()
         if max_bytes is None:
             max_bytes = limit_bytes(self.base)
+        # The receipts are read only where something has to go: with many of them that takes seconds.
+        size, count = self._held()
+        if max_bytes > LARGE_LIMIT:
+            max_bytes = max(LARGE_LIMIT, min(max_bytes, size + disk_space.free_bytes(self.base) - ROOM))
+        if size <= max_bytes and count <= max_entries:
+            return
+        # Then a little more goes, so the next save finds room without reading them all again.
+        if count > 1000:
+            max_bytes, max_entries = max_bytes * 19 // 20, max_entries * 19 // 20
         rows, owners = [], {}
         try:
             for receipt in self.base.glob('*/*/*.json'):
@@ -257,11 +286,12 @@ class InputCache:
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
             total = sum({data: data.stat().st_size for _, _, data in rows if data.exists()}.values())
+            left = len(rows)
             for _, receipt, data in sorted(rows, key=lambda row: row[0]):
-                if total <= max_bytes and len(rows) <= max_entries:
+                if total <= max_bytes and left <= max_entries:
                     break
                 receipt.unlink()
-                rows = [row for row in rows if row[1] != receipt]
+                left -= 1
                 owners[data] -= 1
                 if not owners[data] and data.exists():
                     total -= data.stat().st_size

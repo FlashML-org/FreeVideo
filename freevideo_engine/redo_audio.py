@@ -135,11 +135,11 @@ def encode(clips, base, *, device='cuda', before_upload=None):
     """Each pass's video latent (1, C, F, H/16, W/16) as a float tensor on the CPU."""
     import gc
     import torch
-    from .media_encoding import encode_visual
+    from .media_encoding import encode_visual_in_room
     from .vae_weights import load_video_encoder
     vae, _ = load_video_encoder(base, before_upload=None if before_upload is None else
                                 lambda model: before_upload(model, False), device=device)
-    latents = [encode_visual(vae, pixels, device=device, posterior='mode') for pixels in clips]
+    latents = [encode_visual_in_room(vae, pixels, device=device, posterior='mode') for pixels in clips]
     del vae
     gc.collect()
     if torch.device(device).type == 'cuda':
@@ -235,12 +235,16 @@ def decode_sound(audio_latents, base, frames, *, device='cuda'):
     def decode(part):
         return vae.decode(part.to(device) * std + mean, return_dict=False)[0].float()
 
-    # Up to one pass's length the track is decoded in one piece.
-    if audio_latents.shape[2] <= sound_ticks(PASS_FRAMES):
-        sound = decode(audio_latents)
-    else:
-        sound = decode_windows(decode, audio_latents)
-    sound = sound.permute(1, 0, 2)[0].cpu()
+    def whole():
+        # Up to one pass's length the track is decoded in one piece.
+        if audio_latents.shape[2] <= sound_ticks(PASS_FRAMES):
+            sound = decode(audio_latents)
+        else:
+            sound = decode_windows(decode, audio_latents)
+        return sound.permute(1, 0, 2)[0].cpu()
+
+    from .decode_ahead import within_room
+    sound = within_room(whole, device)
     rate = vae.config.sampling_rate
     del vae, mean, std
     gc.collect()

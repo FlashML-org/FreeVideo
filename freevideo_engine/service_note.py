@@ -80,6 +80,7 @@ def service(page):
 
     def stopping(asked):
         reason = asked.get('reason')
+        page._freevideo_leaving = time.monotonic()
         page.send_sync('freevideo_launcher_stopping', {'reason': reason} if reason in ('back', 'forward', 'update') else {})
         return True
     return Service(folder, token, info=lambda: dict(getattr(page, '_freevideo_launcher', None) or {}),

@@ -99,6 +99,9 @@ def _ask_version(old, new, write):
         language = interface_language(Store(launcher_root()).read().get('language'), default_language)
         words = write(lambda en, cn, **sizes: tr(en, cn, language, dict(sizes, old=old, new=new)))
 
+        from . import start_window
+        start_window.opened()       # the question comes instead of the small window of this start
+
         class Older(QObject):
             result = None
 
@@ -450,6 +453,42 @@ def after_first_picture(window, do):
     QTimer.singleShot(3000, window, now)
 
 
+LOOK_AGAIN_SECONDS = 20        # after the first picture: FreeVideo may be starting then, and reads from the same disk
+
+
+def look_at_source(app, session):
+    """The source whose looks were enough for the window is read byte by byte beside it (desktop_runtime.look_again)."""
+    from PySide6.QtCore import QTimer
+    from .desktop_runtime import look_again
+    QTimer.singleShot(LOOK_AGAIN_SECONDS * 1000, app, lambda: threading.Thread(
+        target=look_again, args=(session.source,), name='freevideo-source', daemon=True).start())
+
+
+def beside(app, ask, then):
+    """Runs `ask` on a thread of its own and, when it says so, `then` on the window's: what loads a dozen modules or reads files the first
+    time would hold the window that has just come up."""
+    from PySide6.QtCore import QObject, Qt, Signal
+
+    class Said(QObject):
+        yes = Signal()
+    said = Said(app)
+    said.yes.connect(then, Qt.ConnectionType.QueuedConnection)
+
+    def run():
+        try:
+            if ask():
+                said.yes.emit()
+        except Exception:       # noqa: BLE001 - nothing to open then; the window goes on
+            from .launcher_session import log_error
+            log_error(traceback.format_exc())
+    threading.Thread(target=run, name='freevideo-beside', daemon=True).start()
+
+
+def brings_plugin(session):
+    from . import link_scheme
+    return link_scheme.enabled() and session.first_start()
+
+
 def open_brought_plugin(app, session):
     """A new installation's first start opens the plugin the person downloaded FreeVideo for (link_scheme)."""
     from . import link_scheme
@@ -586,6 +625,12 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     icon = launcher_icon()
     app.setWindowIcon(icon)
 
+    def remember_language():
+        from . import start_window
+        from .desktop_runtime import launcher_root
+        if sys.platform == 'win32' and show:
+            start_window.remember(io_path(launcher_root()), session.ui_language())
+
     class Bridge(QObject):
         changed = Signal()
         downloadsChanged = Signal()
@@ -613,7 +658,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             self.font_value = fonts_for(self.value.get('ui_language'))
             self.timer = QTimer(self)
             self.timer.setInterval(250)
-            self.timer.timeout.connect(self.refresh)
+            self.timer.timeout.connect(self.draw)
             self.timer.start()
 
         @Property('QVariantMap', notify=changed)
@@ -650,6 +695,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             return True
 
         def invoke(self, function, *args, **kwargs):
+            session.acted()
             try:
                 function(*args, **kwargs)
             except Exception:
@@ -659,11 +705,17 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
 
         @Slot()
         def refresh(self):
+            """After something was done: with what the disk says now. The timer's own turns (draw) show what it said last."""
+            session.acted()
+            self.draw()
+
+        def draw(self):
             try:
                 session.tick()
                 value = session.snapshot()
                 if self.read_catalog(value):
                     self.catalogChanged.emit()   # before the state: a new language never shows with the old file
+                    remember_language()
                 fonts = fonts_for(value.get('ui_language'))
                 if fonts != self.font_value:
                     self.font_value = fonts
@@ -718,7 +770,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
                 try:
                     session.edit(key, value)
                 except ValueError as exc:
-                    if key not in ('token', 'url', 'destination', 'engine', 'proxy_address', 'mirror_address'):
+                    if key not in ('token', 'url', 'destination', 'engine', 'proxy_address', 'mirror_address', 'speed_limit', 'connections'):
                         raise
                     session.field_error = dict(key=key, message=str(exc))
             self.invoke(edit_field)
@@ -1347,6 +1399,11 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             return True
 
     from .model_guidance import cloud_models, runtime_links
+    if sys.platform == 'win32':
+        # Windows calls a window "not responding" the moment it shows when its thread took no message for five seconds before, as at the first
+        # start after an update, which writes the source. None of ours is there yet: this only tells it that we listen.
+        from PySide6.QtCore import QEventLoop
+        app.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
     engine = ahead.pop(0) if ahead else QQmlApplicationEngine()
     bridge = Bridge()
     engine.rootContext().setContextProperty('backend', bridge)
@@ -1371,6 +1428,10 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     window = engine.rootObjects()[0]
     window.setIcon(icon)
     bridge.instance = serve_instance(app, session, bridge, instance) if instance else None
+    if bridge.instance is not None:
+        from . import start_window
+        start_window.answers_on(instance)
+    remember_language()
     _opened()
     # Clicking the Dock icon (or any activation) of a launcher running in the background brings the window back.
     if sys.platform == 'darwin':
@@ -1392,11 +1453,16 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     window.setPosition(available.x()+(available.width()-width)//2, available.y()+(available.height()-height)//2)
     window.setVisible(show)
     if show:
+        from . import start_window
+        if start_window.take():     # the small window of this start goes when this one is drawn, and not before
+            drawn = window.frameSwapped.connect(lambda: (window.frameSwapped.disconnect(drawn), start_window.opened()), Qt.QueuedConnection)
+            QTimer.singleShot(3000, start_window.opened)
         if forward:
             # Seconds have passed since the click: a window that only appears can be behind the ones used meanwhile.
             window.raise_()
             window.requestActivate()
-        from . import launcher_opens
+        from . import launcher_opens, start_program
+        start_program.shown()
         QTimer.singleShot(0, lambda: launcher_opens.note(result='window'))
         QTimer.singleShot(1500, window, lambda: launcher_opens.note(front=window.isActive()))
         from . import window_cache
@@ -1565,7 +1631,9 @@ def follow(app, run, parent, every=500):
 
 
 def main(session=None):
+    from . import start_window
     from .link_scheme import only_link_argv
+    start_window.take()         # before any other program is started
     sys.argv[:] = only_link_argv(sys.argv)
     from .installed_entry import protect
     # The process hosts below start other programs (ComfyUI, install steps) with the environment the launcher gave them;
@@ -1699,12 +1767,16 @@ def main(session=None):
         run = unattended.Unattended(session)
         ended = follow(app, run, bridge)
     elif not smoke:
+        from .launcher_aside import Aside
+        after_first_picture(window, lambda: setattr(session, 'aside', Aside()))
         watch_opened_links(app, session)
+        if frozen:
+            after_first_picture(window, lambda: look_at_source(app, session))
         if link:
             session.open_link(link)
         else:
             # After the first picture: the window does not wait for what it may open.
-            after_first_picture(window, lambda: open_brought_plugin(app, session))
+            after_first_picture(window, lambda: beside(app, lambda: brings_plugin(session), lambda: open_brought_plugin(app, session)))
     if smoke:
         from PySide6.QtCore import QTimer
         destination = sys.argv[sys.argv.index('--smoke-test')+1]

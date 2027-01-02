@@ -22,7 +22,7 @@ These are reached through `freevideo_tool_help` and `freevideo_call`.
 
 The user does it with a key on the page. Do not call the tools for it. Say one sentence, then listen for what the user says next; do not say that a card will appear, and do not wait for one:
 - Publishing: zh “请按“发布”。在“做插件”面板里，插件做好后会出现这个键；在别处，它在插件的详情页上。” / en “Press "Publish". In the Make a plugin panel it appears once the plugin is made; elsewhere it is on the plugin's own page.”
-- Updating: zh “请按插件详情页上的“发布更新”；在“做插件”面板里，这个键叫“发布”。” / en “Press "Publish update" on the plugin's own page; in the Make a plugin panel this key is called "Publish".”
+- Updating: zh “请按“发布更新”。它在插件的详情页上，在“做插件”面板里也有。” / en “Press "Publish update". It is on the plugin's own page, and in the Make a plugin panel too.”
 - Stop sharing: there is no key for it yet. zh “这个版本还不能下架已发布的插件。” / en “This version cannot withdraw a published plugin yet.”
 
 In another language of the page, name the keys as the page does: zh-Hant “發布”, “發布更新”; de “Veröffentlichen”, “Update veröffentlichen”; es “Publicar”, “Publicar actualización”; fr “Publier”, “Publier la mise à jour”; id “Publikasikan”, “Publikasikan pembaruan”; it “Pubblica”, “Pubblica aggiornamento”; pl “Opublikuj”, “Opublikuj aktualizację”; pt-BR “Publicar”, “Publicar atualização”; ru “Опубликовать”, “Опубликовать обновление”; tr “Yayımla”, “Güncellemeyi yayımla”; uk “Опублікувати”, “Опублікувати оновлення”.
@@ -92,7 +92,7 @@ A request that is refused comes without a code. Two reasons are the plugin's own
 - `bad_models`: `models` has a mistake, or a file in a format that can run code. See "Models".
 - `bad_fonts`: a font is not named under `fonts`, its licence or that text is missing or another one, or the file is too large or no font. See "Fonts".
 - `bad_highlights`: `highlights` has more than 3 lines, or one of over 16 Chinese characters or 32 letters.
-- `bad_workflows`: a plugin with a node has no example workflow, or one of them cannot be put on the canvas and run as it is; the message says which and why. Trying each node with `example` true and no picture, video or sound in `inputs` writes one. `fv plugin api workflow` has the form.
+- `bad_workflows`: an example workflow of the plugin cannot be put on the canvas and run as it is; the message says which and why. Trying each node with `example` true and no picture, video or sound in `inputs` writes one. `freevideo_plugin_api` with `workflow` has the form.
 - `bad_usage`: `usage` is no plain text of at most 1000 characters and 40 lines, more than 3 pictures are named, or a picture is missing, over 2 MB or 4096 pixels a side, or no PNG, JPEG or WebP. See "How to use it".
 - `not_accepted`: something else in plugin.json or in the name breaks a rule. The word after it says which: `requires_freevideo` (not like `">=0.9.0"`), `api` (other than 1 or 2), `name_reserved` (the name, or the account's, has a word only FreeVideo's own plugins use), `name_used` (another plugin has this name), `page_part` (a page file has an `import` or `export` statement, or none calls `FreeVideo.registerExtension`). Without a word, go through "plugin.json".
 - `unknown_licence`: it cannot be told which licence it is. Name it as `licence` in plugin.json by its SPDX id, like `"MIT"`.

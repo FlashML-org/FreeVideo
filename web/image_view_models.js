@@ -29,6 +29,7 @@ export function modelState(info, id) {
     if (row.downloading || install.state === 'running' || install.state === 'paused_for_generation')
         return {state: 'downloading', row, total, done, fraction, verifying, paused: install.state === 'paused_for_generation',
             waitsFor: install.state === 'paused_for_generation' ? install.reason || 'busy_engine' : '', rate: install.bytes_per_second || 0,
+            ...(install.state === 'running' && install.offline ? {offline: true} : {}),
             // A setup, update or cleanup holds the installation: the download goes on by itself and cannot be asked to go on.
             locked: install.state === 'paused_for_generation' && install.reason === 'busy_setup'};
     if (install.state === 'failed')

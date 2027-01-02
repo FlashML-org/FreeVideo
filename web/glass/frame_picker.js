@@ -303,8 +303,8 @@ function pointerMarks(pop) {
 // options of a strip. In each strip one highlight slides to the chosen option.
 export function createFrameChip({placement = 'auto', host = null, extra = null, onOpen = () => {}, onClose = () => {}, onChange = () => {}, onPreview = () => {}, ...options} = {}) {
     const t = options.t || (en => en);
-    let open = false, timer = 0;
-    const picker = createFramePicker({...options, onPreview, onChange, onPaint: () => queueMicrotask(sync)});
+    let open = false, timer = 0, stale = false;
+    const picker = createFramePicker({...options, onPreview, onChange, onPaint: () => { stale = true; queueMicrotask(() => { if (stale) sync(); }); }});
     const element = el('button', 'fvp-chip'); element.type = 'button'; element.setAttribute('aria-haspopup', 'dialog'); element.setAttribute('aria-expanded', 'false');
     const icon = createFrameIcon(14), frameName = el('span', 'fvp-chip-label fvs-chip-label'), dot = el('span', 'fvp-chip-dot', '·'), sizeLabel = el('span', 'fvp-chip-label fvs-chip-label');
     dot.setAttribute('aria-hidden', 'true'); element.append(icon.element, frameName, dot, sizeLabel);
@@ -388,6 +388,7 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
     };
     globalThis.addEventListener?.('resize', () => { if (open) { place(); glide(); } });
     function sync() {
+        stale = false;
         const state = picker.state, shape = picker.shapes.find(s => s.id === state.shape);
         icon.set(state.ratio > 0 ? state.ratio : 1, Boolean(shape && shape.ratio == null));
         // The frame's name: its own, or the listed frame its ratio is, or Custom.
@@ -400,7 +401,8 @@ export function createFrameChip({placement = 'auto', host = null, extra = null, 
     }
     sync();
     return {element, pop, state: picker.state, picker, close, place: () => { if (open) place(); },
-        set(next) { picker.set(next); },
+        // Its words at once: whoever gives them measures the row right after, and a key that grew later moved what stands by its width.
+        set(next) { picker.set(next); if (stale) sync(); },
         dispose() { close(); clearTimeout(timer); probe?.remove(); pop.remove(); element.remove(); picker.dispose(); }};
 }
 

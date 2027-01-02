@@ -25,7 +25,8 @@ from ..prompt_vlm.service import Worker
 
 OUTPUT = 'freevideo-dubbing'
 MAX_LINES = 500
-MAX_TEXT = 2000
+MAX_TEXT = 2000         # of one dubbed line, which has at most MAX_SECONDS
+MAX_READ = 300_000      # of a text read aloud, about 18 hours: a request holds 1 MB, and a wav file 24 hours
 SPEEDS = .5, 2.          # of a text read aloud: every word is still there at both ends
 MAX_SECONDS = 120.
 MIN_SECONDS = .3
@@ -33,6 +34,7 @@ RUN_SECONDS = 300
 LINE_SECONDS = 45
 RUN_LIMIT = 3600
 KEPT_RUNS = 8
+ASKS_AGAIN = 3.
 LINE_KEYS = ('id', 'seconds', 'target', 'samples', 'onset', 'offset', 'onset_error', 'offset_error', 'error', 'speed',
              'passes', 'stretch', 'fitted', 'warning', 'overrun', 'gain_db', 'reference', 'code')
 CODES = {'invalid_request', 'unsupported_media', 'busy', 'model_missing', 'consent_required', 'unknown_job',
@@ -131,17 +133,23 @@ def request(value):
     return result
 
 
+def readable(text, tone, speed):
+    """Whether a text is read in this manner at this speed. Read slower it takes longer: what would not fit into a wav file is
+    told before hours of reading, not after them."""
+    return (isinstance(tone, str) and len(tone) <= 200 and not isinstance(speed, bool) and isinstance(speed, (int, float))
+            and SPEEDS[0] <= speed <= SPEEDS[1] and len(text) <= MAX_READ * min(1., speed / .8))
+
+
 def reading(value):
     """The text to be read aloud a page may send: read {text, tone, speed} in the voice of `reference`, whose words are not asked for."""
     asked = value.get('read') if isinstance(value, dict) else None
-    if not isinstance(asked, dict) or not isinstance(asked.get('text'), str) or len(asked['text']) > MAX_TEXT:
+    if not isinstance(asked, dict) or not isinstance(asked.get('text'), str):
         raise ValueError('invalid_request')
     from . import speech
     if not speech.sentences(asked['text']):
         raise ValueError('no_text')
     tone, speed, seed = asked.get('tone') or '', asked.get('speed', 1.), value.get('seed')
-    if (not isinstance(tone, str) or len(tone) > 200 or isinstance(speed, bool) or not isinstance(speed, (int, float))
-            or not SPEEDS[0] <= speed <= SPEEDS[1]
+    if (not readable(asked['text'], tone, speed)
             or seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**31)):
         raise ValueError('invalid_request')
     result = dict(read=dict(text=asked['text'], tone=tone.strip(), speed=float(speed)), reference=reference_of(value.get('reference'), required=True))
@@ -164,6 +172,9 @@ class Service:
         self.report = {}
         self.keep = False
         self.folder = None
+        # Key -> (state, when it goes, folder) of the last few that are over: whoever asked for one may look at it only after the next has begun.
+        self.over = {}
+        self.refused = None     # when somebody was last told that it is busy
         self.closed = False
         self.settling = threading.Lock()
         self.settler = None
@@ -245,6 +256,10 @@ class Service:
     def busy(self):
         return self.thread is not None and self.thread.is_alive()
 
+    def wanted(self):
+        """Somebody who asks again every second or so was told that it is busy: the canvas's line, which may be long, lets them go first."""
+        return self.refused is not None and time.monotonic() - self.refused < ASKS_AGAIN
+
     def check(self):
         if self.stop.is_set():
             raise InterruptedError('cancelled')
@@ -260,6 +275,7 @@ class Service:
         if action not in ('install', 'dub', 'read'):
             raise ValueError('invalid_request')
         if self.busy():
+            self.refused = time.monotonic()
             raise ValueError('busy')
         root, machine = self.installation()
         if action == 'install':
@@ -278,7 +294,11 @@ class Service:
         with self.mutex:
             if self.busy():
                 raise ValueError('busy')
-            self.key = secrets.token_urlsafe(24)
+            if self.key:
+                self.over[self.key] = (self.state, self.result_expires, self.folder)
+                for old in list(self.over)[:-KEPT_RUNS]:
+                    del self.over[old]
+            self.key, self.refused = secrets.token_urlsafe(24), None
             self.stop.clear()
             self.result_expires = 0.
             self.state = dict(phase='starting')
@@ -299,22 +319,36 @@ class Service:
             raise ValueError('unsupported_media')
         return path
 
+    def _of(self, key):
+        """(state, when it goes, folder, whether it is the one begun last) of a job. Under the mutex."""
+        if isinstance(key, str):
+            if self.key and secrets.compare_digest(key.encode(), self.key.encode()):
+                return self.state, self.result_expires, self.folder, True
+            if key in self.over:
+                return (*self.over[key], False)
+        raise ValueError('unknown_job')
+
     def status(self, key):
-        if not isinstance(key, str) or not self.key or not secrets.compare_digest(key, self.key):
-            raise ValueError('unknown_job')
         with self.mutex:
-            if self.result_expires and time.monotonic() > self.result_expires:
-                self.state.pop('lines', None)
-                self.state.update(phase='failed', error='expired')
-            row = dict(self.state)
+            state, expires, _, last = self._of(key)
+            if expires and time.monotonic() > expires:
+                state.pop('lines', None)
+                state.update(phase='failed', error='expired')
+            row = dict(state)
             # Do not announce completion while the runtime lease is still held.
-            if self.busy() and row.get('phase') in ('complete', 'failed', 'cancelled'):
+            if last and self.busy() and row.get('phase') in ('complete', 'failed', 'cancelled'):
                 row = dict(phase='finishing')
             return row
 
+    def folder_of(self, key):
+        """Where a job's files are, for the one who keeps them (`keep`); None where it made none. Never part of an answer to a page."""
+        with self.mutex:
+            return self._of(key)[2]
+
     def cancel(self, key):
-        self.status(key)
-        self.stop.set()
+        with self.mutex:
+            if self._of(key)[3]:        # one that is over has nothing to stop, and what goes on now is another's
+                self.stop.set()
         return dict(phase='cancelling')
 
     def close(self):
@@ -390,7 +424,7 @@ class Service:
                 self.progress(dict(phase='complete'))
             else:
                 from ..tasks.activity import ACTIVITY
-                from ..oom_guard import oom_guard
+                from ..oom_guard import Waits, oom_guard
 
                 def once(floor):
                     # A picture, a rewrite, music or a split under way is waited for; what is only kept ready is let go.
@@ -401,7 +435,10 @@ class Service:
                             runtime_lock(Path(root) / 'engine.lock', inherit=False, wait_seconds=10) as descriptor:
                         self.check()
                         self.dub(root, machine, descriptor, value)
-                oom_guard('audio', once, None, label='dubbing')
+                oom_guard('audio', once, None, label='dubbing', waits=Waits(
+                    'other', device=machine.get('gpu_uuid'), stopped=self.stop.is_set,
+                    said=lambda waits: self.progress(dict(phase='waiting_card' if waits else 'loading')))
+                    if machine.get('device_backend') != 'mps' else None)
         except InterruptedError:
             self.progress(dict(phase='cancelled'))
         except BlockingIOError:
@@ -532,6 +569,8 @@ class Service:
                 write_errors.append(error)
         writer = threading.Thread(target=submit, daemon=True)
 
+        told = [False]      # the child said how far it is since the last look
+
         def read_rows():
             import queue
             while True:
@@ -550,6 +589,7 @@ class Service:
                     self.progress(dict(phase='synthesizing', index=row.get('index'), count=parts,
                                        lines=list(lines)))
                 elif phase in ('loading', 'loaded', 'synthesizing'):
+                    told[0] = True
                     self.progress(dict((k, v) for k, v in row.items() if k in ('phase', 'index', 'count', 'seconds')))
         observed = {}
         try:
@@ -560,6 +600,9 @@ class Service:
                 self.check()
                 if write_errors:
                     raise write_errors[0]
+                if value.get('read') and told[0]:
+                    # A text read aloud may be hours long: it is given up when nothing more is heard of it, not for its length.
+                    limit, told[0] = max(limit, clock() + RUN_SECONDS), False
                 if clock() > limit:
                     raise TimeoutError('timeout')
                 try:
@@ -654,7 +697,7 @@ def register():
             return web.json_response(dict(error='reload'), status=403)
         try:
             name = request.match_info['action']
-            if request.content_length and request.content_length > 512 * 1024:
+            if request.content_length and request.content_length > 1024 * 1024:
                 raise ValueError('invalid_request')
             value = await request.json()
             if not isinstance(value, dict):
@@ -664,7 +707,7 @@ def register():
             elif name == 'cancel':
                 result = service.cancel(value.get('job'))
             else:
-                if name in ('dub', 'read') and STEWARD.video_busy(server):
+                if name in ('dub', 'read') and STEWARD.video_ahead(server):
                     raise ValueError('busy')
                 if name in ('dub', 'read'):
                     await asyncio.to_thread(pack.settle, service.installation()[0])

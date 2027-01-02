@@ -218,7 +218,7 @@ class DownloadTests(unittest.TestCase):
         (self.root / 'reports').mkdir()
         plan = dict(root=str(self.root), installation_resources=dict(ram_budget_bytes=16 * model_transfer.GiB),
                     network=dict(self.plan, events_path=str(self.root / 'reports' / 'events.jsonl')))
-        with patch.dict(os.environ, dict(bare_env(), HF_TOKEN='made-up'), clear=True), patch.object(model_transfer, 'MIN_SDK_BYTES', 1), \
+        with patch.dict(os.environ, dict(self.environment(), HF_TOKEN='made-up'), clear=True), patch.object(model_transfer, 'MIN_SDK_BYTES', 1), \
                 site(self.data) as (mine, here):
             download_settings.preference(self.root, 'hf-mirror', mirror=here)
             with contextlib.redirect_stdout(io.StringIO()):

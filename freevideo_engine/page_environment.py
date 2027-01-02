@@ -41,6 +41,7 @@ def packages(arm64=None):
             'safetensors==0.8.0',  # the sound kept beside a video, without PyTorch
             'aiohappyeyeballs==2.7.1', 'aiosignal==1.4.0', 'attrs==26.1.0', 'frozenlist==1.8.0', 'idna==3.19',
             'multidict==6.9.1', 'propcache==0.5.2', 'typing-extensions==4.16.0', 'yarl==1.25.1',  # what aiohttp needs
+            'cryptography==51.0.1' if arm64 else 'cryptography==50.0.1', 'cffi==2.1.1', 'pycparser==3.0',  # the private folder (private_vault)
             *(() if arm64 else ('quickjs==1.19.4',)))
 
 

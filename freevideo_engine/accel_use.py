@@ -506,13 +506,13 @@ def stamp(prompt, node, root, parts=False):
     out, as nobody can say that it is here. A second pass and an upscale go on from a finished video and take what that one
     had. With MUST_KEY a page says that a person chose it there: LevelNotHere is raised where it is no more, instead of making
     another. What was chosen and is not used is written down beside it (NOT_USED_KEY)."""
-    from .generation import (ASIDE_KEY, ATTENTION_KEY, LORA_KEY, MODEL_KEY, MUST_KEY, NOT_USED_KEY, REQUESTED_LEVEL_KEY, SET_KEY, SPARSE_KEY,
+    from .generation import (ASIDE_KEY, ATTENTION_KEY, LORA_KEY, MODEL_KEY, MUST_KEY, NOT_USED_KEY, REQUESTED_LEVEL_KEY, RULE_KEY, SET_KEY, SPARSE_KEY,
                              not_used, requested_level)
     from .chosen_video_model import OWN, of_request
     inputs = (prompt.get(node) or {}).get('inputs')
     if not isinstance(inputs, dict):
         return
-    for key in (ATTENTION_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY):
+    for key in (ATTENTION_KEY, MODEL_KEY, LORA_KEY, SPARSE_KEY, RULE_KEY):
         inputs.pop(key, None)               # only what is chosen here, never what a file or another program says
     if of_request(inputs) != OWN:
         return _of_model(inputs, root, prompt, node)
@@ -589,6 +589,8 @@ def stamp(prompt, node, root, parts=False):
             inputs[REQUESTED_LEVEL_KEY] = LEVEL     # a canvas card or a program with the set's steps: the set, as in Create
         if said['attention']:
             inputs[ATTENTION_KEY] = said['attention']
+        if said.get('step_rule') and requested_level(prompt, node) == LEVEL:
+            inputs[RULE_KEY] = said['step_rule']        # with the steps of its set, never with others: some steps are no start for it
     if use:
         inputs[MODEL_KEY] = said['model']
         if said['model_lora']:
@@ -599,7 +601,7 @@ def stamp(prompt, node, root, parts=False):
         inputs[MODEL_KEY] = _own_name(folder)
     elif not (named and _its_steps(inputs, said)) and _left_over(inputs, requested_level(prompt, node) or level, inputs.get(SET_KEY) or seen, folder):
         if requested_level(prompt, node) == LEVEL:      # else a card's own steps: the attention goes with every level
-            for key in (ATTENTION_KEY, SET_KEY, REQUESTED_LEVEL_KEY):
+            for key in (ATTENTION_KEY, SET_KEY, REQUESTED_LEVEL_KEY, RULE_KEY):
                 inputs.pop(key, None)
         inputs.update(RECOMMENDED)
 
@@ -732,6 +734,15 @@ def settle(inputs, output_root):
     if names[0] == OWN:
         names = '', ''
     named, gone, own = bool(names[0]), False, ''
+    from .tiers import STEP_CACHES
+    if inputs.get('chosen_set') and inputs.get('step_cache') not in (None, '', 'none', *STEP_CACHES):
+        from .plugin_pieces import there
+        if not there(inputs['step_cache']):         # its plugin was turned off while this video waited: made without it, which its record says
+            inputs = dict(inputs, step_cache='none')
+    if inputs.get('step_rule'):
+        from .plugin_pieces import there
+        if not there(inputs['step_rule']):
+            inputs = dict(inputs, step_rule='')
     others = any(optional_text(inputs.get(key)) for key in ('refine_from', 'upscale_from', 'region_edit'))
     previous, sparse, film = None if others else optional_text(inputs.get('continue_from')), None, None
     if previous:
@@ -756,7 +767,7 @@ def settle(inputs, output_root):
             # installation's own makes it, and the steps stay as they were asked for, so that the change is said (part_steps).
             if named:
                 said = None if previous or inputs.get('not_used') else levels.not_used_at(root, inputs.get('chosen_set'), 'this_video')
-                inputs = dict(inputs, model='', model_lora='', model_sparse=None, attention='', chosen_set='',
+                inputs = dict(inputs, model='', model_lora='', model_sparse=None, attention='', chosen_set='', step_rule='',
                               **({'not_used': said} if said else {}), requested_level=None if inputs.get('requested_level') == LEVEL else inputs.get('requested_level'))
             return inputs, None, False, None
         if found:
@@ -773,14 +784,14 @@ def settle(inputs, output_root):
                                                  or not _names_of(root, inputs['chosen_set'], names)):
                     # The set is not tried again, or it is about another model than the film's: how this part ends says
                     # nothing about it.
-                    values.update(attention='', chosen_set='')
+                    values.update(attention='', chosen_set='', step_rule='')
             if second is not None and values.get('refine_steps') == RECOMMENDED['refine_steps']:
                 values['refine_steps'] = theirs         # nobody chose those: a level without a second pass made in parts, or one kept before its LoRA named its own
             if _fits(values, found):
                 return values, count, False, second
     if not named:
         return inputs, None, gone, None
-    values = dict(inputs, model=own, model_lora='', model_sparse=None, attention='', chosen_set='')
+    values = dict(inputs, model=own, model_lora='', model_sparse=None, attention='', chosen_set='', step_rule='')
     if inputs.get('requested_level') == LEVEL or inputs.get('base_steps') != RECOMMENDED['base_steps']:
         values.update(RECOMMENDED, requested_level=None)
     return values, None, gone, None

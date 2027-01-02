@@ -85,7 +85,8 @@ def locked_room(tensor):
             # It answers a thread that has a context. A block out of the allocator's cache gives it none; any call of the runtime does.
             if not torch.cuda.is_initialized():
                 return None
-            torch.cuda.mem_get_info()
+            from . import room
+            room.says(torch=torch)
             if ask(ctypes.byref(into), attribute, at) != 0:
                 return None
     room = begin.value + size.value - at

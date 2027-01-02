@@ -309,12 +309,12 @@ def first_pass(request, torch, *, base, progress=None):
     started = time.perf_counter()
     pixels, used = _first_frames(path, width, height, frames)
     from .vae_weights import load_video_encoder
-    from .media_encoding import encode_visual
+    from .media_encoding import encode_visual_in_room
     vae, _ = load_video_encoder(base)
     try:
         if hasattr(torch, 'cuda') and torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
-        video = encode_visual(vae, pixels, posterior='mode', progress=progress)
+        video = encode_visual_in_room(vae, pixels, posterior='mode', progress=progress)
         peak = torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0
     finally:
         del vae

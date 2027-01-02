@@ -233,6 +233,10 @@ def _told(row, names=None):
         pair = row.get(key)
         if isinstance(pair, list) and len(pair) == 2 and all(type(side) is int and 0 <= side < 1 << 31 for side in pair):
             out[key] = pair
+    from .plugin_finds import boxes
+    places = boxes(row.get('boxes'))
+    if places and type(row.get('at')) in (int, float) and 0 <= row['at'] < float('inf'):      # of several things, where each is and when
+        out.update(at=row['at'], boxes=places)
     port = row.get('port')
     if isinstance(port, str) and (NAME.fullmatch(port) if names is None else port in names):
         out['port'] = port
@@ -440,6 +444,8 @@ class Queue:
                     view['looked'] = dict(job['looked'])     # {good, takes}: what the assistant said to the one that is kept
                 if job.get('question') or job.get('answer'):
                     view['asked'] = dict(question=job.get('question'), answer=job.get('answer'))
+                if job.get('unasked'):
+                    view['unasked'] = True       # its question had nobody to answer it: no assistant, and no prompt model here
                 if job.get('as_written'):
                     view['as_written'] = dict(job['as_written'])     # {input: why it is not in English}
                 files = self._files(job['outputs'])
@@ -695,6 +701,10 @@ class Queue:
             if job.get('agent_asked'):       # it, and never the model on this computer: that one is not good enough at this
                 from .image_gen.service import get_service
                 said = plugin_look.judged(take['out'], agent, get_service().input_directory(), job['id'])
+                if said is None and getattr(agent, 'why', None):
+                    log.info('What plugin %s made was not looked at: the agent did not answer (%s)', job['plugin'], agent.why)
+            else:
+                log.info('What plugin %s made was not looked at: no agent is connected', job['plugin'])
         except Exception as error:   # noqa: BLE001 - not looked at, or the question taken back: the film is made
             log.info('What plugin %s made was not looked at (%s)', job['plugin'], type(error).__name__)
         finally:
@@ -878,7 +888,8 @@ class Queue:
         job['asking'], out = True, self._run_folder(job) / 'ask'
         try:
             model = self._asker(job)
-            if model is None:       # not installed: neither fetched nor missed
+            if model is None:       # not installed: not fetched for this; what is made says so
+                job['unasked'] = True
                 return
             out.mkdir(exist_ok=True)
             from .plugin_node_run import PROMPTS
@@ -1151,7 +1162,11 @@ class Queue:
         try:
             if folder is None or folder.parent == host.official_root() or (folder / host.DEPS).is_dir():
                 return True
-            wanted = hashlib.sha256((folder / 'requirements.txt').read_bytes()).hexdigest()
+            from .plugin_requirements import file_of
+            named = file_of(folder)
+            if named is None:
+                return True
+            wanted = hashlib.sha256(named.read_bytes()).hexdigest()
         except OSError:
             return True      # it names no packages
         entry = host.read_state().get(job['plugin'])

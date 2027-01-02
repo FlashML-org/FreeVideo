@@ -84,6 +84,53 @@ def read(path, tries=1):
         value['source'] = 'auto'
     if value.get('proxy_mode') not in MODES:
         value['proxy_mode'] = 'auto'
+    for name in NUMBERS:
+        try:
+            if name in value and number(name, value[name]) is None:
+                del value[name]
+        except NotUsable:
+            del value[name]
+    return value
+
+
+NUMBERS = ('speed_limit', 'connections')        # MB a second, of all downloads together; connections of one file
+
+
+class NotUsable(ValueError):
+    """A number that cannot be. `field`: which of NUMBERS; `reason`: 'not-a-number', 'not-above-zero' or 'not-whole'."""
+    def __init__(self, field, reason):
+        self.field, self.reason = field, reason
+        super().__init__(field + ': ' + reason)
+
+
+def number(name, value):
+    """One of NUMBERS as it is kept; None for not set. Only what cannot be is refused: there is no largest and no smallest."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or isinstance(value, float) and not math.isfinite(value):
+        raise NotUsable(name, 'not-a-number')
+    if value <= 0:
+        raise NotUsable(name, 'not-above-zero')
+    if name == 'connections':
+        if value != int(value):
+            raise NotUsable(name, 'not-whole')
+        return int(value)
+    return value
+
+
+def set_numbers(root, **values):
+    """Keep the given ones of NUMBERS; None takes one away. The chosen source stays as it is, and so does `switch_id`: a download under
+    way goes on from where it gets its bytes now."""
+    values = {name: number(name, value) for name, value in values.items() if name in NUMBERS}
+    path = Path(root) / 'download-settings.json'
+    value = read(path, shared_file.TRIES)
+    changed = {name: value.get(name) for name in values} != values
+    for name, given in values.items():
+        value.pop(name, None)
+        if given is not None:
+            value[name] = given
+    if changed:
+        save(path, value)
     return value
 
 
@@ -98,14 +145,19 @@ def record_speed(root, size, seconds):
     path = Path(root) / SPEED_FILE
     rate = size / seconds
     try:
-        old = observed_speed(root)
+        old = _remembered(root)
         save(path, dict(bytes_per_second=rate if old is None else (old + rate) / 2, updated_at=time.time()))
     except OSError:
         pass  # A missing estimate only hides the time, never stops a download.
 
 
 def observed_speed(root):
-    """Bytes per second of recent real downloads, else the best connected source of the last speed test."""
+    """Bytes per second of recent real downloads, else the best connected source of the last speed test; no more than the person allows."""
+    rate, limit = _remembered(root), read(Path(root) / 'download-settings.json').get('speed_limit')
+    return rate if rate is None or limit is None else min(rate, min(limit, 2**62) * 1e6)
+
+
+def _remembered(root):
     try:
         rate = json.loads(io_path(Path(root) / SPEED_FILE).read_text(encoding='utf-8')).get('bytes_per_second')
         if isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0:
@@ -237,6 +289,10 @@ class Probe:
             self.thread=threading.Thread(target=work,daemon=True)
             self.thread.start()
             return dict(self.state)
+
+    def set_numbers(self, root, **values):
+        with self.lock:
+            return set_numbers(root, **values)
 
     def select(self, root, source=None, *, proxy_mode=None, mirror=None):
         with self.lock:

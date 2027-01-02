@@ -5,12 +5,13 @@ memory of the page service only, and would go with it. So the queue is written t
 whenever it changes, and read again at the next start when the launcher left its mark there: "Restart" was pressed. Written
 all along and not as the restart is asked for, it is there also when FreeVideo no longer answers. The mark stays until the
 queue is back, so a start that fails loses nothing: the next one that succeeds goes on, for a week. Nobody waits any more
-for what was sent weeks ago, and it would keep the graphics card busy unasked. Without the mark (Stop, Exit, a crash)
-the file is thrown away, and those videos are gone as they always were.
+for what was sent weeks ago, and it would keep the graphics card busy unasked. After Stop or Exit the file is gone. Where it
+is there without a mark of that week, FreeVideo ended by itself (a crash, a power cut): those videos do not begin, the page
+lists them and the person says which go on (later.after_a_crash).
 
     ask(root), withdraw(root)          the launcher: the videos are to be there again, or not after all
     give_up(root)                      the launcher: Stop or Exit was pressed before a restart had come to its end
-    forget(root)                       the launcher, once the service has ended: without a mark nothing is left lying
+    forget(root)                       the launcher, once it has ended the service: without a mark nothing is left lying
     started(app)                       the page service, before it answers anyone: put them back, and keep the file from now on
 """
 import asyncio
@@ -23,6 +24,8 @@ from pathlib import Path
 from .long_paths import io_path
 
 FILE, MARK = 'queue-kept.json', 'queue-restart.json'      # queue.json there is whether the queue is paused (tasks/feed.py)
+LOOPS = 'loops'             # what is made again and again until the person stops it (loops.py)
+LINE = 'line'               # the folder of the pictures that wait (image_gen/kept_line.py)
 VERSION = 1
 MARK_SECONDS = 7 * 24 * 3600
 LEAVING_SECONDS = 120       # the service is ended within some 20 s of the mark; one still here after this is not being restarted
@@ -52,23 +55,50 @@ def withdraw(root):
 def forget(root):
     """What was asked for in those videos does not stay on the disk when nobody goes on with them."""
     where = folder(Path(root) / 'output')
+    from .shared_file import remove
     try:
-        if not asked(where):
-            for path in [where / FILE, *where.glob(FILE + '.*.tmp')]:       # and what could not be put in its place
-                path.unlink(missing_ok=True)
+        # And what could not be put in its place.
+        paths = [] if asked(where) else [where / FILE, *where.glob(FILE + '.*.tmp'), *(where / LINE).glob('*')]
     except (OSError, TypeError):
-        _LOG.warning('[FreeVideo] The queue of the page could not be removed', exc_info=True)
+        paths = []
+        _LOG.warning('[FreeVideo] The queue of the page could not be looked for', exc_info=True)
+    for path in paths:
+        try:
+            remove(path)
+        except OSError:                 # the others go all the same
+            _LOG.warning('[FreeVideo] The queue of the page could not be removed', exc_info=True)
+
+
+def forget_loops(root):
+    """The person pressed Stop: the loops that went on end as well. Those of an earlier start stay listed until the person says something of
+    them, and after Exit all do: the next start lists them."""
+    from .shared_file import patiently, remove
+    try:
+        paths = list((folder(Path(root) / 'output') / LOOPS).glob('*'))
+    except (OSError, TypeError):
+        paths = []
+        _LOG.warning('[FreeVideo] The loops could not be looked for', exc_info=True)
+    for path in paths:
+        try:
+            if path.suffix == '.tmp' or json.loads(patiently(lambda path=path: path.read_text(encoding='utf-8')))['row']['state'] in ('on', 'last'):
+                remove(path)
+        except (KeyError, TypeError, ValueError):
+            pass                                # shown as it is
+        except OSError:
+            _LOG.warning('[FreeVideo] A loop could not be removed', exc_info=True)
 
 
 def give_up(root):
-    """The person ended a restart on its way: its videos do not begin by themselves at some later start. Nothing without a mark."""
+    """The person ended a restart on its way: its videos do not begin by themselves at some later start. Nothing without a mark; returns
+    whether there was one."""
     try:
         waiting = asked(folder(Path(root) / 'output'))
     except (OSError, TypeError):
-        return
+        return False
     if waiting:
         withdraw(root)
         forget(root)
+    return bool(waiting)
 
 
 def asked(where):
@@ -104,7 +134,7 @@ class Keeper:
                     return
                 self.empty = False
                 with private_store.LOCK:
-                    save(self.where / FILE, dict(v=VERSION, rows=rows), plain_paths=False)
+                    save(self.where / FILE, dict(v=VERSION, rows=rows), plain_paths=False, durable=True)
                     private_store.claim(uses(json.dumps(rows)))
         except Exception:  # noqa: BLE001
             _LOG.warning('[FreeVideo] The queue could not be written down', exc_info=True)

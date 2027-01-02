@@ -4,11 +4,12 @@ Between the int8 products of a block, the separate steps read and write whole BF
 gated sum, the rotation to int8 (which reads its input twice), the norm and turn of queries and keys (three passes each) and
 the gate of the feed-forward. These kernels do neighbouring steps in one pass over the rows:
 
-  modulated_rows     the norm, the modulation, the rotation and the int8 rows
+  normed_rows        a norm, its modulation, the rotation and the int8 rows, in whatever parts a model has them
+  modulated_rows     the same for this model's RMS norm with a scale and a shift
   added_rows         the gated sum in the branch's place, then the same
   rotate_quantize    int8_ops.rotate_quantize for rows of up to three powers of two: rotates each row once, not twice
   norm_turn          the norm and rotary embedding of queries or keys
-  gated_matmul       the int8 product of both feed-forward halves and value * silu(gate)
+  gated_product      the int8 products of a feed-forward's value and gate, and value * silu(gate)
 
 Values are rounded to BF16 exactly where the separate steps stored BF16, in the same order of operations, so that the results
 are theirs bit for bit. One thing is left to the compiler of the separate steps: the order in which it adds up a row for the
@@ -110,24 +111,34 @@ def rotate_quantize(value):
 # ---- the norm and its modulation ---------------------------------------------------------------------------------
 
 @triton.jit
-def _modulated(x, factor, W, SCALE, SHIFT, mask):
+def _modulated(x, factor, W, SCALE, SHIFT, mask, WEIGHTED: tl.constexpr, SCALED: tl.constexpr, SHIFTED: tl.constexpr):
     x = x * factor
-    x = x * tl.load(W, mask, other=0.).to(tl.float32)
-    x = x * (tl.load(SCALE, mask, other=0.).to(tl.float32) + 1.) + tl.load(SHIFT, mask, other=0.).to(tl.float32)
+    if WEIGHTED:
+        x = x * tl.load(W, mask, other=0.).to(tl.float32)
+    if SCALED and SHIFTED:
+        x = x * (tl.load(SCALE, mask, other=0.).to(tl.float32) + 1.) + tl.load(SHIFT, mask, other=0.).to(tl.float32)
+    elif SCALED:
+        x = x * (tl.load(SCALE, mask, other=0.).to(tl.float32) + 1.)
+    elif SHIFTED:
+        x = x + tl.load(SHIFT, mask, other=0.).to(tl.float32)
     return x.to(tl.bfloat16).to(tl.float32)     # the separate rotation reads the norm as BF16
 
 
 @triton.jit
-def _sum_in_place(x, Y, GATE, mask):
+def _sum_in_place(x, Y, GATE, mask, GATED: tl.constexpr):
     # No other program touches these rows, and each stored value depends on the load of its address.
-    total = x + tl.load(GATE, mask, other=0.).to(tl.float32) * tl.load(Y, mask, other=0.).to(tl.float32)
+    if GATED:
+        total = x + tl.load(GATE, mask, other=0.).to(tl.float32) * tl.load(Y, mask, other=0.).to(tl.float32)
+    else:
+        total = x + tl.load(Y, mask, other=0.).to(tl.float32)
     total = total.to(tl.bfloat16)
     tl.store(Y, total, mask)
     return total.to(tl.float32)
 
 
 @triton.jit(do_not_specialize=['TG', 'TM'])
-def _modulated_rows(X, Y, GATE, W, SCALE, SHIFT, INDEX, Q, S, H, TG, TM, EPS, K: tl.constexpr, ADD: tl.constexpr, HALF: tl.constexpr):
+def _modulated_rows(X, Y, GATE, W, SCALE, SHIFT, INDEX, Q, S, H, TG, TM, EPS, K: tl.constexpr, ADD: tl.constexpr, HALF: tl.constexpr,
+                    CENTRED: tl.constexpr, WEIGHTED: tl.constexpr, SCALED: tl.constexpr, SHIFTED: tl.constexpr, GATED: tl.constexpr):
     row = tl.program_id(0).to(tl.int64) + tl.arange(0, 1)      # one row a program, as the separate norm adds it up
     entry = tl.load(INDEX + row).to(tl.int64)
     at = row[:, None] * K + tl.arange(0, HALF)[None, :]
@@ -137,20 +148,32 @@ def _modulated_rows(X, Y, GATE, W, SCALE, SHIFT, INDEX, Q, S, H, TG, TM, EPS, K:
     low = cols < K
     x = tl.load(X + at, low, other=0.).to(tl.float32)
     if ADD:
-        x = _sum_in_place(x, Y + at, GATE + gate_at, low)
+        x = _sum_in_place(x, Y + at, GATE + gate_at, low, GATED)
     squares = tl.where(low, x * x, 0.)
     if K > HALF:
         high = cols + HALF < K
         z = tl.load(X + at + HALF, high, other=0.).to(tl.float32)
         if ADD:
-            z = _sum_in_place(z, Y + at + HALF, GATE + gate_at + HALF, high)
+            z = _sum_in_place(z, Y + at + HALF, GATE + gate_at + HALF, high, GATED)
         squares = tl.where(high, squares + z * z, squares)
+    if CENTRED:     # a LayerNorm: the same of the row less its mean; what is beside the row stays zero
+        values = tl.where(low, x, 0.)
+        if K > HALF:
+            values = tl.where(high, values + z, values)
+        mean = (tl.sum(values, 1) / K)[:, None]
+        x = tl.where(low, x - mean, 0.)
+        squares = x * x
+        if K > HALF:
+            z = tl.where(high, z - mean, 0.)
+            squares = squares + z * z
     factor = tl.extra.cuda.libdevice.rsqrt(tl.sum(squares, 1) / K + EPS)[:, None]
     h16 = _h16(H)
-    x = _rotated(_modulated(x, factor, W + cols, SCALE + entry_at, SHIFT + entry_at, low), h16, HALF, 1)
+    x = _rotated(_modulated(x, factor, W + cols, SCALE + entry_at, SHIFT + entry_at, low,
+                            WEIGHTED, SCALED, SHIFTED), h16, HALF, 1)
     largest = tl.max(tl.abs(x), 1)
     if K > HALF:
-        z = _rotated(_modulated(z, factor, W + cols + HALF, SCALE + entry_at + HALF, SHIFT + entry_at + HALF, high), h16, HALF, 1)
+        z = _rotated(_modulated(z, factor, W + cols + HALF, SCALE + entry_at + HALF, SHIFT + entry_at + HALF, high,
+                                WEIGHTED, SCALED, SHIFTED), h16, HALF, 1)
         largest = tl.maximum(largest, tl.max(tl.abs(z), 1))
     scale = tl.maximum(largest, 1e-12) / 127.
     tl.store(S + row, scale)
@@ -166,17 +189,40 @@ def norm_fits(width):
     return width % GROUP == 0 and GROUP <= width <= 2 * HALF
 
 
-def _run_norm(rows, branch, gate, weight, scale, shift, indices, eps, add):
-    m, k = rows.shape
-    if not norm_fits(k) or not rows.is_contiguous() or any(plane.dtype != torch.bfloat16 for plane in (rows, branch)):
-        raise ValueError('The fused norm needs contiguous BF16 rows of whole groups, at most %d wide' % (2 * HALF))
-    if weight.shape != (k,) or indices.shape != (m,) or indices.dtype != torch.int64 or len({len(t) for t in (gate, scale, shift)}) != 1 \
-            or any(t.ndim != 2 or t.shape[1] != k or t.stride(1) != 1 for t in (gate, scale, shift)) or scale.stride(0) != shift.stride(0):
+def normed_rows(x, *, weight=None, scale=None, shift=None, indices=None, eps=1e-5, centred=False, branch=None, gate=None):
+    """BF16 [M, K] -> (int8 [M, K], FP32 [M] row scales) of norm(x) * weight * (1 + scale[i]) + shift[i].
+
+    The norm is an RMS norm, or a LayerNorm when `centred`. What a model does not have is left out: its weight [K], and the
+    tables `scale`, `shift` and `gate` of [entries, K] in BF16 or FP32. `indices` names every row's entry; without it all rows
+    take the first. With `branch`, a layer's output that is not kept: branch = x + gate[i] * branch in its own memory first, in
+    the same pass, and the norm is of that. x is only read."""
+    m, k = x.shape
+    planes, tables = [x] if branch is None else [x, branch], {name: t for name, t in
+                                                              dict(gate=gate, scale=scale, shift=shift).items() if t is not None}
+    if not norm_fits(k) or any(plane.dtype != torch.bfloat16 or plane.shape != x.shape or not plane.is_contiguous() for plane in planes):
+        raise ValueError('The fused norm needs contiguous BF16 rows of whole groups, at most %d wide, and as many of a layer' % (2 * HALF))
+    if gate is not None and branch is None:
+        raise ValueError("A gate belongs to a layer's output")
+    if weight is not None and weight.shape != (k,) or len({len(t) for t in tables.values()}) > 1 \
+            or any(t.ndim != 2 or not len(t) or t.shape[1] != k or t.stride(1) != 1 for t in tables.values()) \
+            or scale is not None and shift is not None and scale.stride(0) != shift.stride(0):
         raise ValueError('The norm, the modulation tables or their rows do not fit the stream')
-    quantized, scales = _empty_rows(m, k, rows.device)
+    if indices is None:
+        indices = torch.zeros(m, dtype=torch.int64, device=x.device)
+    if indices.shape != (m,) or indices.dtype != torch.int64:
+        raise ValueError('The rows of the stream need one entry each')
+    quantized, scales = _empty_rows(m, k, x.device)
     if m:
-        _modulated_rows[(m,)](rows, branch, gate, weight.contiguous(), scale, shift, indices.contiguous(), quantized, scales,
-                              hadamard16(rows.device), gate.stride(0), scale.stride(0), float(eps), k, add, HALF, **NORM_BLOCKS)
+        table = scale if scale is not None else shift
+        # What is left out is not read: the stream stands in for it.
+        stand_in = lambda t: x if t is None else t
+        _modulated_rows[(m,)](
+            x, x if branch is None else branch, stand_in(gate), x if weight is None else weight.contiguous(), stand_in(scale), stand_in(shift),
+            indices.contiguous(), quantized, scales, hadamard16(x.device), 0 if gate is None else gate.stride(0),
+            0 if table is None else table.stride(0), float(eps), k, branch is not None, HALF, CENTRED=centred, WEIGHTED=weight is not None,
+            SCALED=scale is not None, SHIFTED=shift is not None, GATED=gate is not None or branch is None, **NORM_BLOCKS)
+    if branch is not None:
+        torch.autograd.graph.increment_version(branch)      # PyTorch does not see a kernel's writes; Int8Linear's memo asks it
     return quantized, scales
 
 
@@ -184,16 +230,12 @@ def modulated_rows(x, weight, scale, shift, indices, eps=1e-5):
     """BF16 [M, K] -> (int8 [M, K], FP32 [M] row scales) of rms_norm(x) * weight * (1 + scale[i]) + shift[i].
 
     `scale` and `shift` are tables of [entries, K], `indices` names every row's entry."""
-    return _run_norm(x, x, scale, weight, scale, shift, indices, eps, False)
+    return normed_rows(x, weight=weight, scale=scale, shift=shift, indices=indices, eps=eps)
 
 
 def added_rows(x, branch, gate, weight, scale, shift, indices, eps=1e-5):
     """branch = x + gate[i] * branch in the branch's own memory, then modulated_rows(branch, ...), in one pass. x is only read."""
-    if branch.shape != x.shape or not branch.is_contiguous():
-        raise ValueError("The stream and the layer's output differ in shape")
-    result = _run_norm(x, branch, gate, weight, scale, shift, indices, eps, True)
-    torch.autograd.graph.increment_version(branch)      # PyTorch does not see a kernel's writes; Int8Linear's memo asks it
-    return result
+    return normed_rows(x, weight=weight, scale=scale, shift=shift, indices=indices, eps=eps, branch=branch, gate=gate)
 
 
 # ---- queries and keys --------------------------------------------------------------------------------------------
@@ -242,7 +284,7 @@ def norm_turn(value, weight, eps, cos, sin):
 # ---- gated product -----------------------------------------------------------------------------------------------
 
 @triton.jit(do_not_specialize=['M'])
-def _gated_matmul(A, W, SA, SW, B, O, M, N, K: tl.constexpr, HAS_BIAS: tl.constexpr,
+def _gated_matmul(A, V, G, SA, SV, SG, BV, BG, O, M, N, K: tl.constexpr, HAS_BIAS: tl.constexpr, STORED: tl.constexpr,
                   BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, GROUP_M: tl.constexpr):
     pid = tl.program_id(0)
     blocks_m, blocks_n = tl.cdiv(M, BM), tl.cdiv(N, BN)
@@ -256,8 +298,8 @@ def _gated_matmul(A, W, SA, SW, B, O, M, N, K: tl.constexpr, HAS_BIAS: tl.conste
     inner = tl.arange(0, BK)
     live, used = rows < M, cols < N
     a_ptrs = A + rows[:, None] * K + inner[None, :]
-    value_ptrs = W + cols[None, :] * K + inner[:, None]
-    gate_ptrs = W + (cols + N)[None, :] * K + inner[:, None]
+    value_ptrs = V + cols[None, :] * K + inner[:, None]
+    gate_ptrs = G + cols[None, :] * K + inner[:, None]
     value_acc = tl.zeros((BM, BN), dtype=tl.int32)
     gate_acc = tl.zeros((BM, BN), dtype=tl.int32)
     for _ in range(K // BK):
@@ -268,15 +310,19 @@ def _gated_matmul(A, W, SA, SW, B, O, M, N, K: tl.constexpr, HAS_BIAS: tl.conste
         value_ptrs += BK
         gate_ptrs += BK
     sa = tl.load(SA + rows, live, other=0.)[:, None]
-    value = value_acc.to(tl.float32) * sa * tl.load(SW + cols, used, other=0.)[None, :]
-    gate = gate_acc.to(tl.float32) * sa * tl.load(SW + cols + N, used, other=0.)[None, :]
+    value = value_acc.to(tl.float32) * sa * tl.load(SV + cols, used, other=0.)[None, :]
+    gate = gate_acc.to(tl.float32) * sa * tl.load(SG + cols, used, other=0.)[None, :]
     if HAS_BIAS:
-        value += tl.load(B + cols, used, other=0.).to(tl.float32)[None, :]
-        gate += tl.load(B + cols + N, used, other=0.).to(tl.float32)[None, :]
+        value += tl.load(BV + cols, used, other=0.).to(tl.float32)[None, :]
+        gate += tl.load(BG + cols, used, other=0.).to(tl.float32)[None, :]
     # The separate gate reads both halves as BF16.
     value = value.to(tl.bfloat16).to(tl.float32)
     gate = gate.to(tl.bfloat16).to(tl.float32)
-    out = value * (gate / (tl.extra.cuda.libdevice.exp(-gate) + 1.))
+    if STORED:      # as PyTorch does it, which divides exactly
+        opened = tl.fdiv(gate, tl.extra.cuda.libdevice.exp(-gate) + 1., ieee_rounding=True).to(tl.bfloat16).to(tl.float32)
+    else:
+        opened = gate / (tl.extra.cuda.libdevice.exp(-gate) + 1.)
+    out = value * opened
     tl.store(O + rows[:, None] * N + cols[None, :], out.to(tl.bfloat16), live[:, None] & used[None, :])
 
 
@@ -287,17 +333,35 @@ def gated_matmul(quantized, weight, weight_scale, bias=None):
     """(int8 [M, K], FP32 [M]) x int8 [2 N, K] rows with FP32 [2 N] scales -> BF16 value * silu(gate) [M, N].
 
     The first N rows of the weight give the value, the others the gate."""
+    n = len(weight)
+    if n % 2 or (bias is not None and bias.shape != (n,)):
+        raise ValueError('The value rows and gate rows are not as many, or not every output has a bias')
+    scales = weight_scale.reshape(-1)
+    half = lambda rows: (weight[rows], scales[rows], None if bias is None else bias[rows])
+    return gated_product(quantized, half(slice(0, n // 2)), half(slice(n // 2, n)))
+
+
+def gated_product(quantized, value, gate, stored=False):
+    """(int8 [M, K], FP32 [M]) x two matrices -> BF16 value * silu(gate) [M, N].
+
+    `value` and `gate` are (int8 [N, K] rows, their FP32 [N] scales, a bias [N] or None) each: the halves of one matrix in either
+    order, or two matrices that a model keeps apart. `stored`: silu(gate) is rounded to BF16 before it meets the value, as where a
+    model's own steps keep it in a plane."""
     values, scales = quantized
-    n, k = weight.shape
-    weight_scale = weight_scale.reshape(-1)
-    if values.ndim != 2 or values.shape[1] != k or k % 128 or n % 2:
+    n, k = value[0].shape
+    if values.ndim != 2 or values.shape[1] != k or gate[0].shape != (n, k) or k % 128:
         raise ValueError('Int8 widths differ or are not multiples of 128, or the value rows and gate rows are not as many')
-    if len(scales) != len(values) or len(weight_scale) != n or (bias is not None and bias.shape != (n,)):
-        raise ValueError('Every int8 row needs one scale, every output one bias')
-    m, n = len(values), n // 2
+    value_scale, gate_scale = value[1].reshape(-1), gate[1].reshape(-1)
+    if len(scales) != len(values) or len(value_scale) != n or len(gate_scale) != n:
+        raise ValueError('Every int8 row needs one scale')
+    biased = value[2] is not None
+    if biased != (gate[2] is not None) or biased and not value[2].shape == gate[2].shape == (n,):
+        raise ValueError('Every output needs one bias, or none has one')
+    m = len(values)
     output = torch.empty((m, n), device=values.device, dtype=torch.bfloat16)
     if m:
         grid = (triton.cdiv(m, GATED_BLOCKS['BM']) * triton.cdiv(n, GATED_BLOCKS['BN']),)
-        _gated_matmul[grid](values.contiguous(), weight.contiguous(), scales, weight_scale,
-                            bias if bias is not None else weight_scale, output, m, n, k, bias is not None, **GATED_BLOCKS)
+        _gated_matmul[grid](values.contiguous(), value[0].contiguous(), gate[0].contiguous(), scales, value_scale, gate_scale,
+                            value[2] if biased else value_scale, gate[2] if biased else gate_scale, output, m, n, k, biased, stored,
+                            **GATED_BLOCKS)
     return output

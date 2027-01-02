@@ -216,8 +216,11 @@ def patches_to_operations(document, patches):
             old = current.get(segment['id'])
             if old is None or old['cards'] != segment['cards'] or old.get('production') != segment.get('production'):
                 operations.append(dict(op='group', segment=deepcopy(segment)))
-            elif old.get('title') != segment.get('title'):
+                continue
+            if old.get('title') != segment.get('title'):
                 operations.append(dict(op='title', segment=segment['id'], title=segment.get('title')))
+            if old.get('note') != segment.get('note'):
+                operations.append(dict(op='describe', segment=segment['id'], note=deepcopy(segment.get('note'))))
     return operations
 
 

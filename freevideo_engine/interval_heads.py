@@ -64,7 +64,7 @@ def described(path):
     return dict(intervals=intervals, block=block, alpha=alpha)
 
 
-def check(said, *, steps, points=None, renoise=None, step_cache=None, own_levels=True):
+def check(said, *, steps, points=None, renoise=None, step_cache=None, step_rule=None, own_levels=True):
     """Raise for a way of sampling these heads were not made for. `own_levels`: a second pass takes levels of the first."""
     if steps * said['block'] != said['intervals']:
         raise ValueError('This acceleration LoRA makes a video in %d steps, not in %d' % (said['intervals'] // said['block'], steps))
@@ -72,6 +72,8 @@ def check(said, *, steps, points=None, renoise=None, step_cache=None, own_levels
         raise ValueError('This acceleration LoRA was made for evenly spaced steps')
     if renoise:
         raise ValueError('This acceleration LoRA gives the way to the next step, not the finished picture that new noise is put on')
+    if step_rule is not None:
+        raise ValueError('This acceleration LoRA gives the way to the next step, not the finished picture that a step rule starts from')
     if step_cache is not None:
         raise ValueError('A step cache would use the output of one step in another; this acceleration LoRA has an output of its own for each')
     if not own_levels:
@@ -183,7 +185,7 @@ def sampling(engine, refine_schedule=None):
         return
     from .step_cache import requested
     check(dict(intervals=heads.intervals, block=heads.block), steps=engine.steps, points=engine.raw_grid, renoise=engine.renoise,
-          step_cache=requested(engine.config.get('step_cache')), own_levels=refine_schedule is None)
+          step_cache=requested(engine.config.get('step_cache')), step_rule=engine.step_rule, own_levels=refine_schedule is None)
     model, shifts, taken = engine.transformer, dict(engine.shifts), []
     layers = {name: getattr(model, name) for name in HEADS}
     own = {name: (layer.weight.data, layer.bias.data) for name, layer in layers.items()}

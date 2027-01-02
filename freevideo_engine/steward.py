@@ -100,7 +100,7 @@ class Steward:
             done.add(step)
             if step == 'video_busy':
                 from .resident_process import OWNER
-                if self.video_busy(server) or OWNER.active:
+                if self.video_ahead(server, begun=True) or OWNER.active:
                     raise BlockingIOError('busy')
             elif step == 'video_warm':
                 self._video_warm(server, None)
@@ -210,13 +210,19 @@ class Steward:
         from .tasks.activity import ACTIVITY
         return ACTIVITY.busy('video')
 
+    def video_ahead(self, server=None, *, begun=False):
+        """Whether work that needs the card waits for a video: not for one that only waits for what other programs hold (card_wait).
+        `begun`: asked again by work that began meanwhile. What changes the installation asks video_busy."""
+        from .card_wait import aside
+        return not aside(begun) and self.video_busy(server)
+
     # The residency budget ----------------------------------------------------------------------------------
     def keeps(self, staying, coming, *, pids=(), video=None, machine=None, files=0):
         """Whether the kept ``staying`` models stay on the card while ``coming`` works; the answer is recorded.
 
         image beside video: ``pids`` are the kept picture worker's processes and ``video`` the request
         (width, height, seconds, ...); it stays when the planner places that video the same with what the worker
-        holds on the card and in host memory as without it.
+        holds on the card and in host memory as without it. The video models that wait on the card count as free there.
         video beside image: ``files`` are the bytes of the picture model's files; the video models stay when the
         card (``machine['gpu_uuid']``) has room for them and the picture's reserve beside everything on it now."""
         from . import server_mode
@@ -240,6 +246,8 @@ class Steward:
                 if rows is None or any(rows.get(pid) is None for pid in pids if pid in rows):
                     return False
                 vram = sum(rows[pid] for pid in pids if pid in rows)
+                # What the waiting video worker holds is the coming video's own: it uses those models again, or lets them go first.
+                card_free += self._waiting_video(rows)
                 from .background_room import available_memory
                 fits = fits_beside(machine, vram, _rss(pids), free=(card_free, available_memory()), **video)
             except Exception:  # an unreadable card or plan keeps the earlier behaviour: the picture worker goes
@@ -258,6 +266,17 @@ class Steward:
             server_mode.note_keep('image', keeps, free=memory[1] - memory[0], need=need)
             return keeps
         raise ValueError('No residency rule for %s beside %s' % (staying, coming))
+
+    @staticmethod
+    def _waiting_video(rows):
+        """The card bytes of the models in the waiting video worker, from a reading of the card's processes (pid: bytes)."""
+        from .background_room import family
+        from .resident_process import OWNER, PRELOAD_CONTEXT_BYTES
+        process = OWNER.process
+        if OWNER.active or process is None or process.poll() is not None:
+            return 0
+        held = [rows[pid] for pid in family(process.pid) if rows.get(pid)]
+        return max(0, sum(held) - PRELOAD_CONTEXT_BYTES)        # the process and its card context stay
 
     # The steps --------------------------------------------------------------------------------------------
     @staticmethod

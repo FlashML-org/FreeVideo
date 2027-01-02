@@ -284,6 +284,11 @@ def _load(models, videos, images, beside=False):
                 answer = videos.warm(dict(level='full', mode='eager'), origin='startup')
                 if answer.get('warm') == 'loading' and videos.thread is not None:
                     videos.thread.join()
+                    if (getattr(videos, 'last', None) or {}).get('reason') == 'ResourceBudgetError':
+                        # Another program holds the card now. The models come once it lets go, as they do after they
+                        # had to make room, and not only with the first video, which would wait for them.
+                        from . import rewarm
+                        rewarm.after_release('video', 'other_program_gpu')
             elif kind == 'image' and images is not None:
                 try:
                     info = images.installed_models()

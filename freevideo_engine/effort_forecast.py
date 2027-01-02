@@ -229,9 +229,9 @@ def timing_record(report, gpu_uuid, system, *, stage_details=True, sets=False):
 
 def effective_step_cache(part):
     """The step cache a first pass actually used, from its report; None for a plain pass."""
-    from .tiers import STEP_CACHES
+    from .tiers import step_cache_known
     stats = part.get('step_cache') if isinstance(part, dict) else None
-    if not isinstance(stats, dict) or stats.get('disabled_reason') or stats.get('kind') not in STEP_CACHES:
+    if not isinstance(stats, dict) or stats.get('disabled_reason') or stats.get('kind') is None or not step_cache_known(stats['kind']):
         return None
     return stats['kind']
 

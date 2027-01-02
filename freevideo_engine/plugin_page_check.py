@@ -85,7 +85,7 @@ const field = (n) => {
         || (n.min > n.max && n.node + ': min over max') || (given(n.step) && n.step <= 0 && n.node + ' step: over 0') || text('unit');
     case 'field': return text('value');
     case 'choice': {
-      if (!Array.isArray(n.options) || !n.options.length || n.options.length > 50) return 'choice options: a list of 1 to 50';
+      if (!Array.isArray(n.options) || !n.options.length || n.options.length > 1000) return 'choice options: a list of 1 to 1000';
       const values = n.options.map((o) => (o && typeof o === 'object' ? o.value : o));
       if (!values.every((v) => typeof v === 'string' && v)) return 'choice options: each a text, or {value: text, label}';
       return given(n.value) && !values.includes(n.value) && 'choice value: ' + JSON.stringify(n.value).slice(0, 40) + ' is not one of its options';

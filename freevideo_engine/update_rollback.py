@@ -17,6 +17,7 @@ import sys
 import time
 
 from .long_paths import io_path
+from .shared_file import remove
 
 LEDGER = 'versions.json'
 LEDGER_COPY = 'versions.kept.json'
@@ -715,7 +716,7 @@ def stopped_anywhere(root):
 
 def forget_stop(root):
     try:
-        io_path(_updates(root) / STOPPED).unlink()
+        remove(io_path(_updates(root) / STOPPED))      # the window's own thread may be reading it
     except OSError:
         pass
 
@@ -727,7 +728,7 @@ def stop_ended(root, build):
     if not note or build.get('built_at', 0) <= note['built_at']:
         return None
     try:
-        io_path(_updates(root) / STOPPED).unlink()
+        remove(io_path(_updates(root) / STOPPED))
     except OSError:
         return None     # it would be done again at every start, over what the person chose since
     return _setting(note) if note.get('on') is True else None
@@ -1015,7 +1016,8 @@ def _start(row, root, popen=None):
     path = Path(row['exe'])
     # Often this very executable (a small update keeps it): with its variables it would use the files unpacked for this process,
     # which are deleted when this one ends.
-    env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=str(Path(root).resolve()), PYINSTALLER_RESET_ENVIRONMENT='1')
+    from .start_program import environment
+    env = environment(path, dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=str(Path(root).resolve())))
     kwargs = dict(cwd=path.parent, env=env, close_fds=True)
     if os.name == 'nt':
         kwargs['creationflags'] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP

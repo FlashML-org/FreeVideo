@@ -166,7 +166,7 @@ def _run(action, args, client):
         answer = dict(ok=not rows_, problems=rows_[:10], more=max(0, len(rows_) - 10),
                       note='only its files were read: it was not made with new on this computer' if theirs else
                       'the plugin was loaded to look at it, not run; use try to run a node')
-        missing = [row for row in hints if row['where'] in ('example', 'words', 'workflows')]      # still to be done, as an icon is
+        missing = [row for row in hints if row['where'] in ('example', 'names', 'words') or row['where'].startswith('workflows')]      # still to be done, as an icon is
         hints = [row for row in hints if row not in missing]
         if hints:
             answer['hints'] = hints[:8]     # pointed out, not stopping it

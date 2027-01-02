@@ -13,6 +13,7 @@ import time
 
 import torch
 
+from .. import room
 from . import h3_dit
 from .h3_weights import load_h3_dit
 from .image_stream import StreamedStack, checkpoint_layer_source
@@ -38,8 +39,7 @@ def main(argv=None):
     torch.set_grad_enabled(False)
     device = torch.device('cuda')
     if args.vram_gib:
-        total = torch.cuda.get_device_properties(0).total_memory
-        torch.cuda.set_per_process_memory_fraction(min(1.0, args.vram_gib * 2**30 / total))
+        room.hold(cap=args.vram_gib * 2**30)
     started = time.perf_counter()
     model = load_h3_dit(args.dit, 'cpu', mapped=not args.no_mapped)
     loaded = time.perf_counter()

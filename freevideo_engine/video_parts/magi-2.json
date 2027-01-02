@@ -1,5 +1,5 @@
 {
- "version": "1",
+ "version": "2",
  "repo": "FreeVideoAI/FreeVideo-MAGI-2",
  "revision": "d50525fd87f195399e9dd7303e60a809bca566e2",
  "modelscope": {
@@ -29,9 +29,16 @@
  "files": [
   {
    "file": "magi2-program.tar.gz",
-   "bytes": 4095840,
-   "sha256": "d65377c965c1ecc7f379b863d5e4f56cea4d186914d75da767b4cf405c95a63b",
-   "remote_file": "program/magi2-program.tar.gz"
+   "bytes": 4159432,
+   "sha256": "cecd3e7af863eb60846fff803fc6169a95aec4ac46a4cb7a8f86f59ed27be5d8",
+   "remote_file": "program/magi2-program-093.tar.gz",
+   "repo": "FreeVideoAI/FreeVideo-MAGI-2",
+   "revision": "41c9adf30ab7fbad08d8c04cf4314fa6918bdb22",
+   "modelscope": {
+    "repo": "FreeVideoAI/FreeVideo-MAGI-2",
+    "revision": "49d55191b40f65fc6524ecc82c387daf2fc3133b",
+    "file": "program/magi2-program-093.tar.gz"
+   }
   },
   {
    "file": "ear_vae.pyt",

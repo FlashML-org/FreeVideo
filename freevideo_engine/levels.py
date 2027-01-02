@@ -94,7 +94,7 @@ class Levels:
         run = self.bench.resolved(stack)['sampler']
         two = bool(run.get('two_pass'))
         return dict(piece=next((entry['id'] for entry in stack if entry['slot'] == SAMPLER), None), first=run.get('steps'), second=run.get('refine_steps', 3) if two else 0,
-                    size=run.get('upscale', 2) if two else None, cache=next((entry['id'].split('/')[-1] for entry in stack if entry['slot'] == CACHE), level_choices.NONE))
+                    size=run.get('upscale', 2) if two else None, cache=next((level_choices.cache_of(entry['id']) for entry in stack if entry['slot'] == CACHE), level_choices.NONE))
 
     def moved(self, have, changes):
         """The fields after `changes` ({field: value}), each other one going where it must (level_choices.move)."""
@@ -142,7 +142,7 @@ class Levels:
         bench.wear(base)
         if self.values(base) == values:
             return copy.deepcopy(base)
-        for entry in [entry for entry in bench.stack if entry['slot'] == CACHE and entry['id'] != '%s/%s' % (CACHE, values['cache'])]:
+        for entry in [entry for entry in bench.stack if entry['slot'] == CACHE and entry['id'] != level_choices.piece_of(values['cache'])]:
             bench.take(CACHE, entry['id'])
         if not any(entry['id'] == values['piece'] for entry in bench.stack) and not bench.put(SAMPLER, values['piece']):
             raise LevelError(409, 'not_together')
@@ -152,7 +152,11 @@ class Levels:
         if wanted and not bench.adjust(SAMPLER, values['piece'], wanted):
             raise LevelError(409, 'not_together')
         if values['cache'] != level_choices.NONE and not any(entry['slot'] == CACHE for entry in bench.stack):
-            bench.put(CACHE, '%s/%s' % (CACHE, values['cache']))
+            chosen = level_choices.piece_of(values['cache'])
+            if 'brought' in self.data['pieces'].get(chosen, {}) and bench.why_not(chosen):
+                bench.wear([*bench.stack, dict(slot=CACHE, id=chosen, by='person')])      # its plugin is off or was removed: the level keeps it, and says so
+            else:
+                bench.put(CACHE, chosen)
         if self.values(bench.stack) != values:
             raise LevelError(409, 'not_together')
         return copy.deepcopy(bench.stack)
@@ -178,6 +182,11 @@ class Levels:
         bench, fields = self.bench, self.values(stack)
         bench.wear(stack)
         for slot, pieces in rest.items():
+            for piece in pieces:
+                if 'brought' in self.data['pieces'].get(piece['id'], {}) and slot not in bench.slots_of(bench.stack):
+                    continue
+                if 'brought' in self.data['pieces'].get(piece['id'], {}) and bench.why_not(piece['id']):
+                    bench.wear([*(entry for entry in bench.stack if entry['slot'] != slot), dict(piece, slot=slot, by='person')])      # as with the cache
             here = [entry['id'] for entry in bench.stack if entry['slot'] == slot]
             for done in [bench.take(slot, identity) for identity in here if not pieces] + [
                     not bench.why_not(piece['id']) and bench.put(slot, piece['id'], [slot], {name: piece[name] for name in PIECE[1:] if name in piece}) for piece in pieces]:

@@ -1,9 +1,8 @@
 """The words people see on a plugin's card, held to one set of rules (internal; plugins are private for now).
 
 A plugin's card is FreeVideo's own card: its author brings the content, and these rules keep the names on it as short and
-plain as FreeVideo's own. `read` looks at what the plugin declared and nothing else. The check tool stops at what is
-certainly wrong (a name that is long or carries a version number, a unit in a setting's name where it has a field of its own, a
-setting with no default) and points out what an author may have a reason for (a number with no unit). An installed plugin is never asked, nor one installed again.
+plain as FreeVideo's own. `read` looks at what the plugin declared and nothing else. All of it is pointed out and none of it
+stops a plugin: a long name is cut where there is no room for it.
 """
 import re
 
@@ -36,16 +35,15 @@ def _long(text, most):
     return wide / most[0] + (len(text) - wide) / most[1] > 1
 
 
-def name_problems(label, latin=True, most=NODE_MOST):
-    """What is wrong with a name (a node's, a plugin's, or with PORT_MOST what a node takes): [words], empty when it is fine.
-    latin=False: words in Latin letters in the Chinese name are left out."""
+def name_problems(label, most=NODE_MOST):
+    """What is wrong with a name (a node's, a plugin's, or with PORT_MOST what a node takes): [words], empty when it is fine."""
     zh, en, found = _said(label, 'zh'), _said(label, 'en'), []
     if MARKS.search(zh) or MARKS.search(en):
         found.append('has brackets or a colon')
     if VERSION.search(zh) or VERSION.search(en):
         found.append('has a version number')
     words = [word for word in LATIN.findall(VERSION.sub(' ', zh)) if word.upper() not in KNOWN and not word.isdigit()]
-    if words and latin:
+    if words:
         found.append('has a word in Latin letters in its Chinese name (%s)' % ', '.join(words[:3]))
     if CODE.search(en):
         found.append('reads like code')
@@ -59,17 +57,16 @@ def _without_note(label):
 
 
 def read(nodes, name=None, units=None):
-    """(stops, hints), each [(where, problem, fix)]: the names and settings of `nodes` ({name: {label, inputs, …}} as
+    """[(where, problem, fix)], what matters most first: the names and settings of `nodes` ({name: {label, inputs, …}} as
     registered) and the plugin's own `name` (a string or {language: string}). A plugin's own name may say which model it
-    brings, by which people look for it: that is a hint. `units`: a setting has a field for its unit (from interface 2 on);
+    brings, by which people look for it. `units`: a setting has a field for its unit (from interface 2 on);
     before, "Strength (%)" is the only place to say it."""
     if units is None:
         from .plugin_host import API
         units = API >= 2
     rows, hints = [], []
-    certain = name_problems(name, latin=False) if name else []
     for problem in name_problems(name) if name else []:
-        (rows if problem in certain else hints).append(('plugin.json', 'the plugin\'s name %s' % problem, 'a short plain name of what it does'))
+        rows.append(('plugin.json', 'the plugin\'s name %s' % problem, 'a short plain name of what it does'))
     from .plugin_host import CATEGORIES, REPLACES
     for key, node in nodes.items():
         where = 'node %s' % key
@@ -104,4 +101,4 @@ def read(nodes, name=None, units=None):
         bare = [port['name'] for port in settings if units and port['type'] == 'number' and not port.get('unit')]
         if bare:
             hints.append((where, 'numbers with no unit: ' + ', '.join(bare[:8]), 'unit=\'%\' (px, s) where there is one; a plain count needs none'))
-    return rows, hints
+    return rows + hints

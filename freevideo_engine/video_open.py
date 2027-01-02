@@ -68,9 +68,10 @@ def run(borrowed, host):
     return dict(output=target, summary=dict(grid=answer['grid']), reused=False)
 
 
-def _room(work, torch):
+def _room(work):
     """Waits until the encoder has room on the card, asking once for it."""
-    if torch.cuda.mem_get_info()[0] >= NEEDED_GPU_BYTES:
+    from . import room
+    if room.ask(NEEDED_GPU_BYTES):
         return
     (work / 'waiting').touch()
     while not (work / 'ready').is_file():
@@ -86,16 +87,15 @@ def main():
     asked = json.loads((work / 'request.json').read_text(encoding='utf-8'))
     machine = asked['machine']
     try:
-        # As managed starts the engine: this installation's card, model and model code, set before torch reads them.
+        # As managed starts the engine: this installation's card, model and model code, set before torch is read.
         from .testing import environment
         os.environ.update(environment(machine))
-        import torch
         from . import processes, video_state
         from .paths import add_vdn
         add_vdn()
         from .frame_upscale import _lock
         with processes.worker_signals():
-            _room(work, torch)
+            _room(work)
             with _lock(asked['lock'], lambda: None):
                 grid = video_state.opened(dict(clip=asked['clip'], first=asked['first'], count=asked['count']),
                                           dict(width=asked['width'], height=asked['height']), machine['base'], asked['seed'], asked['into'])

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import torch
 
+from .. import room as account
 from . import card_room, card_steps, h3_dit, int8_linear, reference_fit
 from .. import picture_size
 from ..resident_process import placed_encoder_bytes  # noqa: F401  (kept here: this module's callers and tests use the name)
@@ -55,7 +56,6 @@ class KeptModels:
     HOST_MARGIN = 10 * 2**30
     MIN_KEEP_VRAM = 12 * 2**30
     budget = None
-    held_to_free = False    # this process's allocator limit is what was free, not the card
     small = False   # the last picture's card, as ``keep`` judged it
 
     def __init__(self):
@@ -177,6 +177,11 @@ class KeptModels:
         if short > 0:
             self.give_back(card=short)
 
+    def give_blocks(self, size):
+        """``size`` bytes of the waiting model's blocks off the card; their host copy stays."""
+        stack = self.items['dit'][2] if 'dit' in self.items else None
+        return stack.release_card(size) if hasattr(stack, 'release_card') else 0
+
     def give_back_device(self):
         """Hand the card back before a stage that was not planned beside the kept models (the reference encoder):
         the kept DiT stack keeps its host copy with no block on the card, and the kept decoder is let go."""
@@ -287,16 +292,16 @@ def give_back_resident(endpoint, leave=False):
         return False
 
 
-def hold_to_free(floor, *, budget, free, limit, total, kept=None):
+def hold_to_free(floor, *, budget, free, limit, total):
     """What is estimated not to fit, or barely, is tried all the same, held to what is free (this process's own memory
     included): a real shortage then says so and the picture steps down. Left alone, Windows would go on in system memory, about
     a thousand times slower, with no error. ``budget`` is what the plan has, a kept decoder left out. Whether it is held."""
     tight = floor + FIT_ALLOWANCE > budget and not card_room.lifted()
-    if tight or kept is not None and kept.held_to_free:
-        torch.cuda.set_per_process_memory_fraction(min(1.0, (min(limit, free) if tight else limit) / total))
-        card_room.held(min(limit, free) if tight else None)
-        if kept is not None:
-            kept.held_to_free = tight   # the next picture that fits has the whole card again
+    if tight or card_room.tight():
+        card_room.hold(torch, min(limit, free) if tight else None)
+        if not tight and limit < total:
+            account.hold(card_room.CARD, cap=limit)
+        card_room.tight(tight)      # the next picture that fits has the whole card again
     return tight
 
 
@@ -348,7 +353,7 @@ def plan_facts(plan, stack, *, budget, total, shared_card, capped, canvas, seque
                  budget_bytes=int(budget), card_total_bytes=int(total), shared_card=bool(shared_card),
                  capped=bool(capped), sequence_rows=int(sequence_rows), sparing=bool(sparing))
     try:
-        facts['card_free_bytes'] = int(torch.cuda.mem_get_info()[0])
+        facts['card_free_bytes'] = int(account.left(card_room.CARD))
     except Exception:
         pass
     try:
@@ -693,7 +698,7 @@ def prepare(dit_path, vae_path, *, kept, resident_endpoint=None, should_stop=lam
     torch.cuda.empty_cache()
 
     def short():
-        return torch.cuda.mem_get_info()[0] + placed < RESIDENT_ENCODE_MIN_FREE
+        return card_room.idle_free(torch) + placed < RESIDENT_ENCODE_MIN_FREE
 
     # The plan is an estimate: what the card really has left decides, the decoder first, then the blocks.
     if resident_endpoint and short() and 'vae' in kept.items:
@@ -722,7 +727,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     with less memory than the 21 GB of weights loads them and pins what live memory allows.
     ``resident`` overrides the planned
     layer count. ``stats`` (a dict) receives timings, the plan and the peak memory.
-    ``preview`` is the sampler's ``preview_callback`` (see ``step_preview``); it never changes the picture.
+    ``preview`` is the sampler's ``preview_callback`` (see ``freevideo_engine.sampling_preview``); it never changes the picture.
     ``enter(stage)`` names the stage a failure belongs to without moving the progress, for a refusal that comes
     before the stage's first progress row.
     ``resident_endpoint`` is the video worker whose resident encoder does the text encoding. ``kept`` (a
@@ -873,15 +878,16 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         report('references', 0, 1)
         tick = time.perf_counter()
         if vram_gib:
-            total = torch.cuda.get_device_properties(0).total_memory
-            torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
+            account.off(card_room.CARD)
+            account.hold(card_room.CARD, cap=card_budget(vram_gib))
         elif ceiling is not None:
             card_room.hold(torch, ceiling)   # not what the last picture was held to
         torch.cuda.reset_peak_memory_stats()
         # The encoder's peak (about 3 GiB) was never planned beside the blocks and decoder kept from the last picture.
-        moments = reference_moments(copies, vae_path, torch.device('cuda'), cache=reference_cache,
-                                    cache_root=reference_cache_root, stats=stats,
-                                    before_load=kept.give_back_device if kept is not None else None)
+        with card_steps.watched(torch):
+            moments = reference_moments(copies, vae_path, torch.device('cuda'), cache=reference_cache,
+                                        cache_root=reference_cache_root, stats=stats,
+                                        before_load=kept.give_back_device if kept is not None else None)
         free_host_memory()
         stats.update(reference_encode_s=round(time.perf_counter() - tick, 2),
                      reference_encode_peak_gib=round(torch.cuda.max_memory_allocated() / 2**30, 2),
@@ -899,7 +905,7 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     # Plan against what the card really has free plus what this process already holds, never against its whole size
     # or the caller's limit alone: a resident video worker's text encoder, another program, or this process's own
     # CUDA context may already hold part of it, and the planner fills whatever it is given with resident blocks.
-    free, _ = torch.cuda.mem_get_info()
+    free = account.left(card_room.CARD)
     reserved = torch.cuda.memory_reserved()
     room, ceiling = card_room.readings(torch)
     budget = min(card_budget(vram_gib), room)
@@ -922,10 +928,11 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     if vram_gib:
         # The allocator limit is the caller's limit; the plan above already keeps inside the smaller budget, and a
         # limit that also left out the kept decoder would count it twice.
-        torch.cuda.set_per_process_memory_fraction(min(1.0, card_budget(vram_gib) / total))
+        account.off(card_room.CARD)
+        account.hold(card_room.CARD, cap=card_budget(vram_gib))
     least_only = sparing
     if hold_to_free(denoise_floor_bytes(copies, width, height), budget=budget, free=room,
-                    limit=card_budget(vram_gib), total=total, kept=kept):
+                    limit=card_budget(vram_gib), total=total):
         stats['held_to_free'] = sparing = True
     # Held to no limit because everything else fell short: what goes over the card is in the computer's memory, so little of it.
     sparing = sparing or card_room.lifted()
@@ -982,16 +989,20 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         check()
         if giving is not None:
             giving.step()
+        card_steps.stepped(i, n)
         report('denoise', i, n)
 
+    def give(size):
+        return stack.release_card(size) if hasattr(stack, 'release_card') and stack.offloader.at_boundary else 0
+
     tick = time.perf_counter()
-    branches = None
+    branches, before = None, card_steps.gave
     try:
         if loras:
             branches = h3_lora.H3Loras(loras, device)
             stats['lora_mib'] = round(branches.bytes / 2**20)
             branches.attach(model)
-        with h3_dit.row_slices(h3_dit.SMALL_ROW_SLICE if sparing else h3_dit.ROW_SLICE):
+        with card_steps.watched(torch, give), h3_dit.row_slices(h3_dit.SMALL_ROW_SLICE if sparing else h3_dit.ROW_SLICE):
             latents = h3_dit.sample(model, cond['prompt_embeds'], cond['text_token_tags'], canvas_h // 16, canvas_w // 16,
                                     generator, noise_device='cpu' if cpu_noise else None, step_callback=step,
                                     preview_callback=preview, references=ref_latents)
@@ -1009,7 +1020,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
         int8_linear.forget_activation()
         if kept is not None and resident is None and plan.dit_kept_layers is not None and stack.offloader.at_boundary:
             # The decode stage was planned with this many blocks on the card.
-            stack.set_resident(plan.dit_kept_layers if giving is None else giving.most(plan.dit_kept_layers))
+            stay = plan.dit_kept_layers if card_steps.gave == before else min(plan.dit_kept_layers, stack.resident)
+            stack.set_resident(stay if giving is None else giving.most(stay))
         if (kept is not None and stack.offloader.at_boundary
                 and kept.keep('dit', str(dit_path), (model, stack), stack)):
             stats['dit_kept_after'] = True
@@ -1027,7 +1039,8 @@ def generate(prompt, width, height, seed, references=None, progress_cb=None, can
     stats['vae_kept'] = decoder is not None
     if decoder is None:
         decoder = H3ImageDecoder.load(str(vae_path), device)
-    pixels = to_unit(decoder.decode(latents.to(device)[None], normalized=True))
+    with card_steps.watched(torch, kept.give_blocks if kept is not None else None):
+        pixels = to_unit(decoder.decode(latents.to(device)[None], normalized=True))
     image = Image.fromarray((pixels[0].clamp(0, 1) * 255).round().byte().permute(1, 2, 0).cpu().numpy())
     stats['decode_peak_gib'] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
     if kept is None or not kept.keep('vae', str(vae_path), decoder, None):

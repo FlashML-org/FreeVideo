@@ -24,7 +24,7 @@ from .paths import data_root
 SCHEMA = 1
 COMPUTE_FILES = ('activation_staging.py', 'residual.py', 'adaln.py', 'adaln_assets.py', 'attention.py', 'blocks.py',
                  'keyframes.py', 'guide_layout.py', 'media_request.py', 'media_conditioning.py', 'media_encoding.py', 'reference_sampler.py', 'lora_cache.py',
-                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'decode_ahead.py', 'resident_models.py', 'decode_stream.py', 'frames_beside.py', 'streamed_weights.py', 'around_cache.py', 'mapped_reads.py', 'block_upload.py', 'shared_reading.py', 'weight_delta.py', 'weight_own.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
+                 'conditioning.py', 'decode.py', 'decode_prefetch.py', 'decode_ahead.py', 'resident_models.py', 'decode_stream.py', 'frames_beside.py', 'streamed_weights.py', 'room/disk.py', 'mapped_reads.py', 'block_upload.py', 'shared_reading.py', 'weight_delta.py', 'weight_own.py', 'encode_worker.py', 'idle_encoder.py', 'media_encoding.py', 'fp8.py', 'fp8_ops.py', 'fp8_gemm.py', 'int8_ops.py',
                  'encoder_lowmem.py',
                  'kernel_capabilities.py', 'gpu_budget.py', 'worker.py', 'resident_worker.py', 'failure_cleanup.py',
                  'geometry.py', 'head_chunk.py', 'full_attention.py', 'dit_joined.py', 'dit_kernels.py', 'offload.py', 'packing.py', 'runtime.py',

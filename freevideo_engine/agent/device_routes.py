@@ -15,6 +15,7 @@ OPEN = frozenset((
     ('POST', '/whitebox/{id}/video'), ('POST', '/whitebox/{id}/failed'),
     ('POST', '/drama/{id}/pause'), ('POST', '/drama/{id}/resume'),
     ('GET', '/cast'), ('POST', '/cast'), ('GET', '/cast/{id}'), ('PATCH', '/cast/{id}'), ('POST', '/cast/{id}/generate'),
+    ('POST', '/cast/{id}/duplicate'),
 ))
 HERE = frozenset((
     # The connection, its token and its instructions; another FreeVideo on this computer.
@@ -26,8 +27,9 @@ HERE = frozenset((
     ('GET', '/card-tasks'),
     # What plugins bring for the assistant: picked by the person at this computer.
     ('GET', '/chat/guides'),
-    # Gone for good once deleted.
+    # Gone for good once deleted, or only until its time is over.
     ('POST', '/chat/delete'), ('DELETE', '/cast/{id}'),
+    ('POST', '/cast/delete'), ('GET', '/cast/deleted'), ('GET', '/cast/deleted/picture'), ('POST', '/cast/restore'), ('POST', '/cast/purge'),
 ))
 
 

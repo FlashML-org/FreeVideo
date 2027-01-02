@@ -14,7 +14,7 @@ from functools import partial
 import os
 import random
 
-from .around_cache import SECTOR, open_file, read_at, supported
+from .room.disk import SECTOR, open_file, read_at, supported
 
 BUFFERS = 3                 # one going up, one read, one being read
 PIECE = 64 * 2**20

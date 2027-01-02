@@ -12,8 +12,9 @@ import json
 import math
 import re
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
-from . import video_colour
+from . import room, video_colour
 from .checkpoint_files import checkpoint_files
 from . import picture_size
 from .picture_open import open_picture
@@ -182,6 +183,27 @@ def encode_visual(vae, pixels, *, device='cuda', posterior='sample', progress=No
     mean = torch.tensor(vae.config.latents_mean).view(1, -1, 1, 1, 1)
     std = torch.tensor(vae.config.latents_std).view(1, -1, 1, 1, 1)
     return (latent - mean) / std
+
+
+def _told_both(first, second, done):
+    if first is not None:
+        first(done)
+    second(done)
+
+
+def _encode_told(vae, pixels, device, progress, options, told):
+    return encode_visual(vae, pixels, device=device, progress=partial(_told_both, progress, told), **options)
+
+
+def encode_visual_in_room(vae, pixels, *, device='cuda', progress=None, **options):
+    """encode_visual held to what there is of an NVIDIA or AMD card (_in_room); elsewhere as it is."""
+    import torch
+    if torch.device(device).type != 'cuda':
+        if progress is not None:
+            options['progress'] = progress
+        return encode_visual(vae, pixels, device=device, **options)
+    way = partial(_encode_told, vae, pixels, device, progress, options)
+    return _in_room([way], frames=len(pixels), clip_length=vae.config.clip_length)[0]
 
 
 def _retry_in_host_memory(memory, encode):
@@ -724,6 +746,62 @@ def _remember_latent(cache, key, latent, directory=None):
         path.unlink(missing_ok=True)
 
 
+def _let_idle_go(resident, size):
+    """What room.pace may take back while a reference is read: models this stage does not use. -> bytes given back."""
+    import torch
+    held = torch.cuda.memory_allocated()
+    for role in tuple(resident.entries):
+        if held - torch.cuda.memory_allocated() >= size:
+            break
+        if role not in ('input_video_vae', 'input_audio_vae'):
+            resident.drop(role, 'Other programs took video memory while reading references')
+    return max(0, held - torch.cuda.memory_allocated())
+
+
+class _Slow(Exception):
+    """Far over the budget and several times slower than it was: the reference begins again the smaller way."""
+
+
+def _after_chunk(frames, clip_length, slow, done):
+    room.beat('reference', done, 'chunk', left=(frames - done) // clip_length if clip_length else None)
+    if slow:
+        raise _Slow()
+
+
+def _in_room(ways, *, resident=None, clip_length=0, frames=0):
+    """The first of `ways` that fits: as asked, once more with idle models gone, then each smaller one. One that is only
+    slow is not begun again as it was: the next smaller one follows. The last is not held to the budget (room.let_go): it
+    goes on and is only watched. -> (what it made, whether a smaller way was taken).
+    Each way is called with told(frames_done), which it calls after every chunk."""
+    import gc
+    tried, slow = [ways[0], *ways], []
+    idle = None if resident is None else partial(_let_idle_go, resident)
+    index = 0
+    while True:
+        way, last = tried[index], index == len(tried) - 1
+        other = max(index + 1, 2)       # the next that is not the same as this one: 0 and 1 are the way as asked
+        with room.limited(), room.pace.guard(idle=idle, smaller=(lambda: not slow and not slow.append(True))
+                                             if other < len(tried) else None):
+            if last:
+                room.let_go()
+
+            told = partial(_after_chunk, frames, clip_length, slow)
+            try:
+                return way(told), index > 1
+            except _Slow:
+                slow.clear()
+                index = other
+            except Exception as error:
+                if last or not room.card_full(error):
+                    raise
+                index += 1
+        # Outside the handler: the traceback would keep the failed way's tensors.
+        if idle is not None:
+            idle(float('inf'))
+        gc.collect()
+        room.budget.empty()
+
+
 class _encode_progress:
     """Tells the caller how many reference frames are encoded, once per temporal chunk.
 
@@ -827,14 +905,15 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
         # Conditioning never decodes: the 9.0 GiB decoder in the shared shards
         # is not read. The independent output decoder is loaded after sampling.
         on_mps = torch.device(device).type == 'mps'
+        on_card = torch.device(device).type == 'cuda'      # what the shared memory layer holds: NVIDIA and AMD
         # On MPS the weights stay in the checkpoint mapping and each encoder
         # stage uploads its own while it runs (bounded_encoder).
-        if resident is not None and not on_mps:
-            vae = resident.input_video_encoder(base, canvas, device=device)
-        else:
-            vae, _ = load_video_encoder(base, before_upload=None if resident is None else
-                                        lambda model: resident.input_vae_room(model, canvas),
-                                        device='cpu' if on_mps else device)
+        load = lambda told: (resident.input_video_encoder(base, canvas, device=device)
+                             if resident is not None and not on_mps else
+                             load_video_encoder(base, before_upload=None if resident is None else
+                                                lambda model: resident.input_vae_room(model, canvas),
+                                                device='cpu' if on_mps else device)[0])
+        vae = _in_room([load], resident=resident)[0] if on_card else load(None)
         lifetime = nullcontext()
         if on_mps:
             from .backends.mps_vae_encode import bounded_encoder
@@ -847,15 +926,29 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
                     mapped = np.load(row['pixels'], mmap_mode='r', allow_pickle=False)
                     if row['frames'] == 1:
                         pixels = torch.from_numpy(np.array(mapped[:1])).to(device).permute(3, 0, 1, 2)[None]
-                        ref['latent'] = _retry_in_host_memory(memory, lambda: encode_vae_condition(
-                            vae, pixels, PIXEL_MEAN, PIXEL_STD, 42)).cpu()
+                        picture = lambda told: _retry_in_host_memory(memory, lambda: encode_vae_condition(
+                            vae, pixels, PIXEL_MEAN, PIXEL_STD, 42))
+                        ref['latent'] = (_in_room([picture], resident=resident)[0] if on_card else picture(None)).cpu()
                         del pixels
                         report(1)
                     else:
                         began = time.perf_counter()
-                        ref['latent'] = _retry_in_host_memory(
-                            memory, lambda: encode_visual(vae, mapped[:row['frames']], device=device,
-                                                          progress=report, half=half_precision(row, device), record=record))
+                        usual = half_precision(row, device)
+                        clip = lambda half: lambda told: _retry_in_host_memory(memory, lambda: encode_visual(
+                            vae, mapped[:row['frames']], device=device, half=half, record=record,
+                            progress=lambda done: (report(done), told and told(done))))
+                        if not on_card:
+                            ref['latent'] = clip(usual)(None)
+                        else:
+                            ways = [clip(usual)]
+                            if not usual and not torch.version.hip:
+                                ways.append(clip(True))         # a third less memory; the picture moves a little
+                            ref['latent'], smaller = _in_room(ways, resident=resident, frames=int(row['frames']),
+                                                              clip_length=vae.config.clip_length)
+                            if smaller:
+                                keys.pop(index, None)           # not what this clip's key stands for
+                                if record is not None:
+                                    record['half_for_room'] = record.get('half_for_room', 0) + 1
                         if record is not None:
                             for name, spent in (('clips', 1), ('frames', int(row['frames'])), ('seconds', time.perf_counter() - began)):
                                 record[name] = record.get(name, 0) + spent
@@ -889,9 +982,11 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
         if len(audio_latents) < len(audio_rows):
             print(json.dumps({'event': 'media_encode_phase', 'phase': 'Encoding reference audio'}), flush=True)
             from .vae_weights import load_audio_vae
-            vae = (resident.input_audio_encoder(base, canvas, device=device)
-                   if resident is not None and torch.device(device).type != 'mps' else
-                   load_audio_vae(base, device=device)[0])
+            on_mps = torch.device(device).type == 'mps'
+            load = lambda told: (resident.input_audio_encoder(base, canvas, device=device)
+                                 if resident is not None and not on_mps else load_audio_vae(base, device=device)[0])
+            on_card = torch.device(device).type == 'cuda'
+            vae = _in_room([load], resident=resident)[0] if on_card else load(None)
             mean = torch.tensor(vae.config.latents_mean).view(1, 1, -1)
             std = torch.tensor(vae.config.latents_std).view(1, 1, -1)
             if vae.config.sampling_rate != 32000:
@@ -905,7 +1000,9 @@ def encode_latents(normalized, value, base, canvas, *, resident=None, device='cu
             for index in audio_rows:
                 if index not in audio_latents:
                     audio = torch.from_numpy(np.load(normalized[index]['audio'], allow_pickle=False)).to(device)
-                    latent = vae.encode(audio[:, None], return_dict=False)[0].mode().float().cpu().transpose(1, 2)
+                    sound = lambda told: vae.encode(audio[:, None], return_dict=False)[0].mode()
+                    latent = _in_room([sound], resident=resident)[0] if on_card else sound(None)
+                    latent = latent.float().cpu().transpose(1, 2)
                     audio_latents[index] = ((latent - mean) / std).reshape(-1, 32).contiguous()
                     if audio_cache is not None:
                         _remember_latent(audio_cache, audio_keys[index], audio_latents[index],

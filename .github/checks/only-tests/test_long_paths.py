@@ -658,7 +658,9 @@ class LauncherSelfIOTests(unittest.TestCase):
                             controller.selection = record
                             result = (controller.attach_console(dict(console_log=str(log))), controller.server_log)
                         else:
-                            with patch.object(module.uuid, 'uuid4', return_value=types.SimpleNamespace(hex='0' * 32)):
+                            # How a program's digest is come by is the new module's own (test_comfy_launcher); all else is compared.
+                            with patch.object(module.uuid, 'uuid4', return_value=types.SimpleNamespace(hex='0' * 32)), \
+                                    patch.object(module, 'program_digest', lambda engine, path, keep=True: module.digest(path), create=True):
                                 result = self.launcher_copy(module, root)
                         calls = [(op, filesystem.plain(value) if windows else value)
                                  for op, value in filesystem.calls if filesystem.plain(value).startswith(str(root))]

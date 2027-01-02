@@ -35,6 +35,10 @@ import json
 from statistics import median
 import time
 
+from .room.judge import FAR_SECONDS, HARMLESS_BYTES, Judge, OVER_SECONDS, SETTLE, SLIGHT, SLOW, SLOWER_BY, worth_stopping
+from .group_trial import GIVEN_UP
+from .room.pace import Stopped, at_work
+
 MiB, GiB = 1 << 20, 1 << 30
 # Readings within this of the budget are not over it: the driver's counters
 # and the allocator's pool move by a few MiB between two reads.
@@ -69,6 +73,8 @@ TRY_AFTER, TRY_LAYERS, TRY_SURE, TRY_GAIN, TRY_AGAIN = 3, 2, 10, 1.05, 1.5
 # take it away again: the budget read beside a narrower group is higher than the
 # one beside the planned group. Layers of SLOW_SECONDS are judged by their time.
 AGAIN_LAYERS = 5
+# Taken off beside what is over the budget, so that the next reading is not over it again.
+GIVE_MORE = 256 * MiB
 # A whole step: over the budget at this share of its reads, and this many times
 # as long as its fastest layer says.
 STEP_OVER, STEP_SLOW = .5, 2.
@@ -102,7 +108,7 @@ class LayerWatch:
     the drive so far, `steps`, the number of steps it runs, and `kind(layer)`.
     A pass that ended with a narrower group, and without room for the planned one,
     says so in `source.narrowed`: the next pass of the video, whose picture is
-    larger, starts with that group.
+    larger, starts with that group. `source.step_seconds` is what the latest step took.
     `trial` is group_trial.planned() where the planned group is new for this
     size, with `four_head_seconds` where this computer has made such videos.
     """
@@ -112,9 +118,16 @@ class LayerWatch:
         self.planned = engine.config.get('head_chunk')
         self.groups = []           # an open context for each time the group was halved
         self.waited, self.steps = None, None
+        self.give_back = None      # set by the sampler: takes so many bytes of the pass's cached layers off the card
+        self.give_planned = None   # set by the sampler: the same of the blocks planned to stay there, for the layer it is before
+        self.all_given = True      # no layer is left to take off
+        self.given_at = 0          # over_layers when some were taken off last
+        self.count = None          # layers of a step
+        self.judged = Judge(clock=clock)
         self.kind = lambda layer: None    # set by the sampler where layers of a step differ
         self.best = {}             # kind -> seconds of the pass's fastest layer of it
         self.current = []          # (kind, seconds) of the running step's layers
+        self.recent = deque(maxlen=8)       # seconds of the latest ones, across steps
         self.entered = None        # (layer, time, waited) of the layer being dispatched
         self.pressed = 0.          # seconds of held-up layers since the last measure
         self.slow = deque(maxlen=TRY_AFTER)  # seconds of the latest layers, all over the budget, slow and of one kind
@@ -180,6 +193,43 @@ class LayerWatch:
         except (AttributeError, TypeError, ValueError, RuntimeError):
             return 0.
 
+    def nothing_left(self):
+        """Whether everything this pass can give up inside a step was given up."""
+        return self.released and self.all_given and self.trying is None and (not self.can_narrow() or bool(self.vain))
+
+    def worth_stopping(self, index):
+        """Whether the rest of the pass at its present speed takes clearly longer than what stopping loses: this step so far, and a new
+        start. Where that is not known, it is."""
+        if self.count is None or self.steps is None:
+            return True
+        layers = self.count - index + 1 + self.count * max(0, self.steps - self.step)
+        return worth_stopping(layers, self.judged.last, self.clock() - self.started)
+
+    def pace(self):
+        """What a person is told while the layers take many times what they did, for whatever reason: the seconds the rest of this pass takes at
+        the present speed, and how many times slower it is. None otherwise."""
+        behind = self.judged.behind
+        if not behind or self.count is None or self.steps is None or not self.recent:
+            return None
+        layers = self.count - (self.entered[0] if self.entered else 1) + 1 + self.count * max(0, self.steps - self.step)
+        return dict(seconds=round(layers * sum(self.recent) / len(self.recent), 1), times=round(median(behind.values()), 2))
+
+    def take_off(self, index, sample, took):
+        """Cached layers go for what is over the budget, and where none is left those planned to stay on the card. Whether any did."""
+        over, action, freed = sample['usage_bytes'] - sample['budget_bytes'], 'cached_layers_off', 0
+        if self.give_back is not None:
+            freed = self.give_back(over + GIVE_MORE)
+        if freed == 0 and self.give_planned is not None:
+            action, freed = 'planned_layers_off', self.give_planned(over + GIVE_MORE, index - 1)
+        self.all_given = freed == 0
+        if not freed:
+            return False
+        self.empty()
+        self.given_at = self.over_layers
+        self.slow.clear()
+        self.record(action, index, sample, freed_bytes=freed, layer_seconds=took)
+        return True
+
     def note(self, sample):
         """What the running step's record keeps of a reading."""
         budget, usage, reads = sample['budget_bytes'], sample['usage_bytes'], self.reads
@@ -208,8 +258,14 @@ class LayerWatch:
         best = self.best.get(kind)
         if took is not None and not compiled:
             self.current.append((kind, took))
+            self.recent.append(took)
             self.best[kind] = took if best is None else min(best, took)
         sample = self.read()
+        self.judged.see(sample)
+        if index == 1:
+            self.judged.start('sample', self.kind(1), waited=waited)
+        elif self.judged.beat('sample', self.kind(index - 1), waited=waited, fresh=bool(compiled), then=self.kind(index)) and self.nothing_left() and self.worth_stopping(index):
+            self.stop(index, sample, self.judged.last, self.judged.normal(('sample', self.kind(index - 1))))
         if sample is None:
             self.pressed, self.over_seconds, self.over_layers = 0., 0., 0
             self.slow.clear()
@@ -232,7 +288,7 @@ class LayerWatch:
         if over < OVER_BYTES or took is None:
             self.pressed = 0.
             if over < OVER_BYTES:
-                self.over_seconds, self.over_layers = 0., 0
+                self.over_seconds, self.over_layers, self.given_at = 0., 0, 0
                 self.slow.clear()
             return
         self.over_seconds += took
@@ -244,6 +300,15 @@ class LayerWatch:
             if not self.let_go(index, sample, took):
                 self.take_back('over_budget', index, sample, took)
             return
+        usual = self.judged.normal(('sample', kind))
+        slight = usual is not None and not compiled and took >= SLIGHT * usual
+        far = over >= HARMLESS_BYTES
+        if self.over_seconds >= (FAR_SECONDS if far else OVER_SECONDS) and self.over_layers >= 2:      # found over at both ends of a layer
+            if self.let_go(index, sample, took):        # costs nothing
+                return
+            if ((far or slight) and not self.all_given and self.over_layers >= (self.given_at + SETTLE if self.given_at else 1)
+                    and self.take_off(index, sample, took)):
+                return
         if not compiled:
             if took < SLOW_SECONDS or kind != self.slow_kind:
                 self.slow.clear()
@@ -266,10 +331,22 @@ class LayerWatch:
                 and median(self.slow) >= TRY_AGAIN * self.vain.get(kind, 0.)):
             self.act(index, sample, median(self.slow), attempt=True)
 
+    def stop(self, index, sample, seconds, usual):
+        """Nothing is left to give up, and the card's memory still holds this pass up: it goes on from its last whole step with less on
+        the card, in another attempt, or ends with what it has."""
+        over = sample['usage_bytes'] - sample['budget_bytes'] if sample else None
+        self.record('stop', index, sample, seconds=round(seconds, 3), usual_seconds=None if usual is None else round(usual, 3))
+        error = Stopped('sampling', seconds, usual, over, sample['usage_bytes'] if sample else None)
+        if self.trial is not None and self.trial['result'] in GIVEN_UP:
+            error.record['trial'] = self.trial['result']    # this pass leaves no record of its own (group_trial)
+        raise error
+
     def record(self, action, index, sample, **fields):
         row = dict(action=action, step=self.step, layer=index,
                    budget_bytes=sample['budget_bytes'] if sample else None,
                    usage_bytes=sample['usage_bytes'] if sample else None, **fields)
+        if action not in ('nothing_left', 'undo', 'stop'):
+            self.judged.gave()
         if len(self.receipt['actions']) < 32:
             self.receipt['actions'].append(row)
         self.emit(dict(event='step_pressure', **row))
@@ -295,7 +372,7 @@ class LayerWatch:
         return True
 
     def act(self, index, sample, took, attempt=False):
-        if self.let_go(index, sample, took):
+        if self.let_go(index, sample, took) or self.take_off(index, sample, took):
             return
         if self.new_group():
             # Slow over its budget also without the idle models: not tried but given up, for the next video too.
@@ -405,12 +482,14 @@ class LayerWatch:
     def step_done(self, pass_cache):
         """At a step boundary, before the budget refresh reads the pass's workspace."""
         self.entered, self.pressed = None, 0.
+        self.judged.leave()
         self.pass_cache = pass_cache
         if self.trying is not None and len(self.trying['since']) < TRY_LAYERS:
             self.decide(0, None)
         if not self.mixed:
             self.whole_steps += 1
         seconds = self.clock() - self.started if self.started is not None else None
+        self.source.step_seconds = seconds      # whether being over the budget costs time (held_budget)
         layers, self.current = self.current, []
         reads = self.reads
         self.ended.append(reads)
@@ -432,6 +511,12 @@ class LayerWatch:
             sample = dict(budget_bytes=reads['low_budget_bytes'], usage_bytes=reads['usage_bytes'])
             if not self.let_go(0, sample, seconds):
                 self.narrow(0, sample, seconds, slow_step=True)
+        if (seconds is not None and self.nothing_left() and not self.freed and self.step > 2 and self.step - 1 != self.steps
+                and self.mostly_over(reads)):
+            # Slow from its first layer on: held against what such a step took on this computer before.
+            usual = getattr(self.source, 'usual_step', lambda: None)()
+            if usual and seconds >= max(SLOW * usual, usual + SLOWER_BY):
+                self.stop(0, dict(budget_bytes=reads['low_budget_bytes'], usage_bytes=reads['usage_bytes']), seconds, usual)
         self.freed = False
         self.begin()
         self.boundary = True
@@ -504,7 +589,7 @@ class LayerWatch:
         # otherwise switch groups at every boundary, recompiling each time.
         if not boundary or not self.groups or self.restored:
             return None
-        if self.trial is not None and self.trial['result'] in ('over_budget', 'slower'):
+        if self.trial is not None and self.trial['result'] in GIVEN_UP:
             return None
         # Its first call compiles again: not for a last step alone.
         if self.steps is not None and self.steps - (self.step - 1) < 2:
@@ -532,11 +617,13 @@ class LayerWatch:
         handles = []
         try:
             self.start()
+            self.count = len(blocks)
             for index, block in enumerate(blocks, 1):
                 def entered(module, inputs, index=index):
                     self.enter(index)
                 handles.append(block.register_forward_pre_hook(entered))
-            yield self
+            with at_work(self.judged):
+                yield self
         finally:
             for handle in handles:
                 handle.remove()
@@ -551,4 +638,6 @@ class LayerWatch:
         return max(allocated, self.pass_allocated), max(reserved, self.pass_reserved)
 
     def result(self):
-        return dict(self.receipt, wide_peak_reserved_bytes=self.wide_peak or None)
+        said = self.judged.receipt      # slow, and whether memory was the reason: three times what it was, and ten seconds more
+        return dict(self.receipt, wide_peak_reserved_bytes=self.wide_peak or None, most_over_bytes=said['most_over_bytes'],
+                    slow_units=said['slow_units'], slow_within_budget=said['slow_within_budget'])

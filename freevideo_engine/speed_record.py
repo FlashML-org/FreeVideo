@@ -67,6 +67,22 @@ def _seconds(value):
     return float(value) if type(value) in (int, float) and 0 <= value < 1e7 else None
 
 
+def _cache(report):
+    """The step cache a video was made with; one of a plugin by what is in its file, without its name."""
+    from .effort_forecast import report_step_cache
+    from .plugin_code import about
+    used = report_step_cache(report)
+    brought = about(used)
+    return 'plugin.' + brought['sha256'][:12] if brought else _word(used)
+
+
+def _rule(report):
+    """The step rule of a plugin, in the same way; None for the straight steps."""
+    from .plugin_code import about
+    brought = about(_map(_map(report.get('video')).get('config')).get('step_rule'))
+    return 'plugin.' + brought['sha256'][:12] if brought else None
+
+
 def _word(value):
     return value if isinstance(value, str) and WORD.fullmatch(value) else None
 
@@ -105,7 +121,8 @@ def kind(report):
         loras=hashlib.sha256(json.dumps(loras, default=str).encode()).hexdigest()[:8] if loras else None,
         model=_word(_map(_map(engine.get('config')).get('model')).get('attention')),
         maker=_word(str(report.get('weight_delta') or _map(report.get('model_lora')).get('sha256') or '')[:8]),
-        cache=_word(_map(engine.get('step_cache')).get('mode')),
+        cache=_cache(report),
+        rule=_rule(report),
         fast=_word(report.get('fast_mode')),
         # The attention a person chose. One the computer chose is no kind of its own: a slower one than usual is to be told.
         attention=_word(report.get('attention_requested')),

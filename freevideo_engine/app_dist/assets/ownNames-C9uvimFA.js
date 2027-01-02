@@ -1,0 +1,1 @@
+function e(e,t){return{"young-woman":t(`Young woman`,`年轻女声`),"middle-woman":t(`Middle-aged woman`,`中年女声`),"older-woman":t(`Older woman`,`年长女声`),"young-man":t(`Young man`,`年轻男声`),"middle-man":t(`Middle-aged man`,`中年男声`),"older-man":t(`Older man`,`年长男声`)}[e]??``}export{e as t};

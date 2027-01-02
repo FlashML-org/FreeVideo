@@ -1240,7 +1240,8 @@ def _cast_item(row, picture):
     size = canvas_cast.frame(picture.get('full')) if row['kind'] != 'character' else None      # a card of it has its shape
     view = dict(kind=row['kind'], title=row['name'], state='done', width=0, height=0,
                 poster=_cast_poster(picture.get('full') or row.get('thumbnail') or {}), voice=bool(row.get('voice')),
-                description=row.get('description') or '', revision=row.get('revision'), created_at=row.get('updated_at'))
+                description=row.get('description') or '', revision=row.get('revision'), created_at=row.get('updated_at'),
+                **({'also': list(row['also'])} if row.get('also') else {}))
     if size:
         view['frame'] = dict(width=size[0], height=size[1])
     face = _cast_poster(picture['face']) if picture.get('face') else None

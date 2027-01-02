@@ -1,0 +1,1 @@
+export{t as isPictureFavorite,n as openPictureRecord,r as pictureFacts,i as pictureRecord,a as usePictureFavorites}from"./pictureRecord-SISZ8m2k.js";

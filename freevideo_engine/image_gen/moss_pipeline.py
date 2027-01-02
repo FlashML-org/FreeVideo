@@ -15,6 +15,7 @@ install pack); this module only places the weights. Placement follows the card:
 Both placements give the same picture (layer streaming only changes where a layer lives while it runs).
 """
 import importlib.util
+import itertools
 import json
 import math
 import sys
@@ -167,6 +168,64 @@ class PairedForward:
         self.tr.__dict__.pop('forward', None)
 
 
+class CardLayers:
+    """The transformer's layers as ``card_steps`` asks for them: how many stay on the card, and fewer of them between two steps.
+
+    One that is whole on the card is read from its files from then on, all but the layers that still fit; the next picture
+    with room for it loads it whole again. ``reader(indices)`` opens those files for a transformer that lies on the card."""
+
+    class offloader:
+        at_boundary = True      # asked between two steps only, when no layer is being read or run
+
+    def __init__(self, kept, reader):
+        from .layer_stream import stored_tensors
+        self.kept, self.reader, self.layers = kept, reader, list(kept.dit.layers)
+        self.sizes = [sum(t.numel() * t.element_size() for t in stored_tensors(layer).values()) for layer in self.layers]
+        self.layer_bytes = max([1, *self.sizes])
+
+    def _here(self):
+        stream = self.kept.stream
+        return range(len(self.layers)) if stream is None else stream.keep
+
+    @property
+    def resident(self):
+        return len(self._here())
+
+    @property
+    def coming_bytes(self):
+        """What a step will take, once layers are read from their files, that no step so far did: the layer that runs and the one
+        before it, on the card for a moment."""
+        return 2 * self.layer_bytes if self.kept.stream is None else 0
+
+    def stats(self):
+        return dict(cached_bytes=sum(self.sizes[i] for i in self._here()))
+
+    def set_resident(self, count):
+        kept = self.kept
+        if count >= self.resident:
+            return
+        if kept.stream is None:
+            try:
+                kept.stream = self.reader(kept_indices(count, len(self.layers)))
+            except (OSError, RuntimeError, MemoryError):
+                return      # no buffers to read through: the layers stay, and the card says itself when it is short
+        else:
+            kept.stream.keep_only(count)
+        kept.layers = len(kept.stream.keep)
+
+
+def card_reader(folder, transformer, device):
+    """For CardLayers: reads the layers of a transformer that is whole on the card from the files it came from."""
+    from .layer_stream import DiskLayerStream
+    from .staged_weights import layer_key, open_index
+
+    def reader(indices):
+        index = getattr(transformer, 'layer_files', None) or open_index(
+            Path(folder) / 'transformer', 'diffusion_pytorch_model.safetensors.index.json')
+        return DiskLayerStream(transformer.layers, index, layer_key(''), device, keep=indices, placed=True)
+    return reader
+
+
 class Kept:
     """What stays loaded between requests of one worker."""
 
@@ -213,6 +272,13 @@ class Kept:
                 return True
         self.drop_dit()
         return True
+
+    def give_waiting(self, size):
+        """The transformer's room while a prompt is read; -> bytes."""
+        if self.dit is None or self.parked:
+            return 0
+        size = sum(t.numel() * t.element_size() for part in (self.dit.parameters(), self.dit.buffers()) for t in part)
+        return size if self.give_back(card=size) else 0
 
     def close(self):
         self.drop_dit()
@@ -325,6 +391,7 @@ def _build_dit(module, folder, device, placement, keep=0):
         moss_int8.load_small(transformer, index, device)
         if placement == 'resident':
             moss_int8.load_layers(transformer, index, device)
+            transformer.layer_files = index     # for CardLayers: a block's tensors are parts of the file's
             return transformer, None
         return transformer, DiskLayerStream(transformer.layers, index, layer_key(''), device,
                                              keep=kept_indices(keep, len(transformer.layers)))
@@ -383,7 +450,8 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     if kept.key != key:
         kept.close()
         kept.key = key
-    from . import card_room
+    from .. import room as account
+    from . import card_room, card_steps
     room, ceiling = card_room.readings(torch)
     free_gib = room / 2**30
     budget = min(float(vram_gib), free_gib) if vram_gib else free_gib
@@ -397,10 +465,11 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     stats['encoder_weights'] = 'int8' if int8_encoder else 'bf16'
     if ceiling is not None:
         # Windows. A shortage makes the next try keep fewer layers on the card. With none kept and no smaller size there is
-        # nothing to try next: a limit would only fail a picture that can be made. Set either way: another model's picture
-        # may have left its own limit in this process.
+        # nothing to try next: it may use its share of the card to the end, without the headroom. Set either way: another
+        # model's picture may have left its own limit in this process.
         least = placement['keep'] == 0 and 'resident' not in (placement['dit'], placement['encoder'])
-        card_room.hold(torch, None if least else ceiling)
+        ceiling = None if least else ceiling
+        card_room.hold(torch, ceiling)
     stats['placement'] = placement
     check()
     progress('encode', 0, 1)
@@ -414,7 +483,13 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
             # The layers it keeps on the card were planned for the picture alone, not beside the encoder.
             kept.drop_dit()
             torch.cuda.empty_cache()
-        encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress, check)
+        layers_read = itertools.count()
+
+        def between():
+            check()
+            account.beat('encode', next(layers_read), 'layer')
+        with card_steps.watched(torch, kept.give_waiting):
+            encoded = _encode(module, folder, prompts, device, placement['encoder'], stats, progress, between)
         if guided and kept.negative is None:
             kept.negative = tuple(t.to(device) for t in encoded.pop())
         if known is None:
@@ -475,13 +550,32 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
     if sigmas is not None:
         use_sigmas(scheduler, sigmas)
     done = [0]
+    layers_here = CardLayers(kept, card_reader(folder, transformer, device)) if ceiling is not None or card_room.lifted() else None
+    giving = card_steps.begin(torch, layers_here, ceiling) if ceiling is not None else None
     original_step = scheduler.step
 
+    def give(size):
+        # Between two steps, or once they are over, when the transformer only waits for the next picture.
+        if layers_here is None:
+            return 0
+        before = layers_here.stats()['cached_bytes']
+        layers_here.set_resident(max(0, before - size) // layers_here.layer_bytes)
+        return before - layers_here.stats()['cached_bytes']
+
     def step(*args, **kwargs):
+        nonlocal paired
         result = original_step(*args, **kwargs)
         done[0] += 1
         progress('denoise', done[0], steps)
         check()
+        if giving is not None:
+            giving.step()
+            if done[0] == steps:
+                layers_here.set_resident(giving.most(layers_here.resident))     # the decoding takes more than a step
+        card_steps.stepped(done[0], steps)
+        if layers_here is not None and done[0] < steps and paired is None and guided and kept.stream is not None:
+            # Read from its files from now on: once a step for both branches.
+            paired = PairedForward(transformer, negative, negative_mask, SKIP_LAYERS, device)
         return result
     scheduler.step = step
     progress('denoise', 0, steps)
@@ -492,13 +586,23 @@ def generate(prompt, width, height, seed, progress=None, cancel=None, *, folder,
         generator = torch.Generator(device=device).manual_seed(int(seed))
         started = time.time()
         torch.cuda.reset_peak_memory_stats()
-        result = pipe(prompt_embeds=embeds, prompt_attention_mask=mask, negative_prompt_embeds=negative,
-                      negative_prompt_attention_mask=negative_mask, height=height, width=width,
-                      num_inference_steps=steps, generator=generator, output_type='pil', guidance_scale=guidance)
+        if giving is not None:
+            giving.step()
+        with card_steps.watched(torch, give), card_steps.pieces(decode=[getattr(kept.vae, 'decoder', None)]):
+            card_steps.stepped(0, steps)
+            result = pipe(prompt_embeds=embeds, prompt_attention_mask=mask, negative_prompt_embeds=negative,
+                          negative_prompt_attention_mask=negative_mask, height=height, width=width,
+                          num_inference_steps=steps, generator=generator, output_type='pil', guidance_scale=guidance)
         stats['denoise_decode_s'] = round(time.time() - started, 1)
-        stats['peak_gib'] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+        peak = torch.cuda.max_memory_allocated()
+        stats['peak_gib'] = round(max(peak, giving.peak if giving is not None else 0) / 2**30, 2)
         made = True
     finally:
+        stream = kept.stream    # another one than at the beginning when the card was cut meanwhile
+        if giving is not None:
+            giving.close()
+            if giving.given:
+                stats['given_layers'] = giving.given
         if branches is not None:
             branches.detach()
         if paired is not None:

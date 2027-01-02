@@ -8,7 +8,10 @@ import {privacyOffered} from './private_offers.js';
 const proofHeader = () => { const proof = globalThis.__freevideoProof?.(); return proof ? {'X-FreeVideo-CSRF': proof} : {}; };
 
 export const HISTORY_KEY = 'freevideo.prompts.history', PRESET_KEY = 'freevideo.prompts.presets';
-export const HISTORY_MAX = 1000;
+// The most the list takes, as in the new page (library.ts): the engine keeps 2 MB of it (user_store.py).
+export const HISTORY_BYTES = 1_800_000;
+// As many prompts as the engine takes in one question.
+const ASKED_AT_ONCE = 1000;
 
 const read = (key, storage) => {
     try { const value = JSON.parse((storage ?? globalThis.localStorage).getItem(key) || '[]'); return Array.isArray(value) ? value : []; }
@@ -17,11 +20,23 @@ const read = (key, storage) => {
 const write = (key, rows, storage) => { try { (storage ?? globalThis.localStorage).setItem(key, JSON.stringify(rows)); return true; } catch { return false; } };
 
 export function promptHistory(storage) { return read(HISTORY_KEY, storage).filter(row => row && typeof row.text === 'string' && row.text.trim()); }
-// The same text moves to the top with its latest settings; the list keeps HISTORY_MAX entries.
+// The newest rows that fit; one that would take half of the room by itself is not kept, so the others are.
+function fitting(rows) {
+    const kept = [], encoder = new TextEncoder();
+    let bytes = 2;
+    for (const row of rows) {
+        const own = encoder.encode(JSON.stringify(row)).length + 1;
+        if (own > HISTORY_BYTES / 2) continue;
+        if ((bytes += own) > HISTORY_BYTES) break;
+        kept.push(row);
+    }
+    return kept;
+}
+// The same text moves to the top with its latest settings; the list keeps what its room takes.
 export function rememberPrompt(entry, storage, now = Date.now()) {
     const text = String(entry?.text || '').trim();
     if (!text) return promptHistory(storage);
-    const rows = [{...entry, text, at: now}, ...promptHistory(storage).filter(row => row.text.trim() !== text)].slice(0, HISTORY_MAX);
+    const rows = fitting([{...entry, text, at: now}, ...promptHistory(storage).filter(row => row.text.trim() !== text)]);
     write(HISTORY_KEY, rows, storage);
     return rows;
 }
@@ -33,15 +48,18 @@ export function forgetPrompt(text, storage) {
 // of the given prompts only deleted works had: POST /freevideo/private/forgotten {prompts} -> {forget: [indexes]}) or a
 // preset keeps them. An engine without the call leaves the history as it is.
 export async function forgetDeletedPrompts({storage, fetchImpl = (...args) => globalThis.fetch(...args), offered = privacyOffered} = {}) {
-    const texts = promptHistory(storage).map(row => row.text).slice(0, 1000);
+    const texts = promptHistory(storage).map(row => row.text), gone = new Set();
     if (!texts.length || !(await offered())) return 0;
-    let answer;
-    try {
-        const response = await fetchImpl('/freevideo/private/forgotten', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json', ...proofHeader()}, body: JSON.stringify({prompts: texts})});
-        if (!response?.ok) return 0;
-        answer = await response.json();
-    } catch { return 0; }
-    const gone = new Set((answer?.forget || []).filter(i => Number.isInteger(i) && i >= 0 && i < texts.length).map(i => texts[i].trim()));
+    // What the engine could not say of some of them holds none of the others up; these stay until the next deletion.
+    for (let from = 0; from < texts.length; from += ASKED_AT_ONCE) {
+        const some = texts.slice(from, from + ASKED_AT_ONCE);
+        try {
+            const response = await fetchImpl('/freevideo/private/forgotten', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json', ...proofHeader()}, body: JSON.stringify({prompts: some})});
+            const answer = response?.ok ? await response.json() : null;
+            for (const i of answer?.forget || []) if (Number.isInteger(i) && some[i] !== undefined) gone.add(some[i].trim());
+        } catch { /* These stay. */ }
+    }
+    if (!gone.size) return 0;
     const saved = new Set(presets(storage).map(row => String(row.settings?.prompt || '').trim()).filter(Boolean));
     // Read again: a prompt added while the engine answered stays (matched by text, not by place).
     const now = promptHistory(storage), kept = now.filter(row => !gone.has(row.text.trim()) || saved.has(row.text.trim()));

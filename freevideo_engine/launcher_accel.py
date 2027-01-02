@@ -142,8 +142,8 @@ def installed_page(folder):
 
 # What is only shown. Once the page is closed nobody looks at it, and it is not worked out any more.
 SHOWN = {'options', 'look', 'code', 'look_link', 'look_file', 'look_places', 'read_code', 'check', 'poll'}
-WRITTEN = {'act', 'mend', 'others', 'restore_level', 'restore_all', 'use', 'restore', 'remove', 'save', 'wear_code', 'save_code', 'take_from_code', 'take_back', 'drop_added'}    # that write a level
-CHANGES = {'act', 'mend', 'others', 'wear', 'restore_level', 'restore_all'}       # of what is on: its names are shown before anything that takes a while
+WRITTEN = {'act', 'mend', 'others', 'restore_level', 'restore_all', 'use', 'restore', 'remove', 'save', 'wear_code', 'wear_set', 'save_code', 'take_from_code', 'take_back', 'drop_added'}    # that write a level
+CHANGES = {'act', 'mend', 'others', 'wear', 'wear_set', 'restore_level', 'restore_all'}       # of what is on: its names are shown before anything that takes a while
 LEAVE = 5.0          # seconds a closed page has for the changes made last
 
 
@@ -167,7 +167,7 @@ ACTIONS = dict(
     wear=('wear', (), None), save=('save', (), None), rename=('rename', (), None), restoreLevel=('restore_level', (), None), restoreAll=('restore_all', (), None),
     again=('again', (), None), remove=('remove', (), None), restore=('restore', (), None), setAsk=('ask', (), None),
     hinted=('hinted', (), None), use=('use', (), 'use'), makeCode=('code', (), 'code'), readCode=('read_code', (), None),
-    tryCode=('try_code', (), None), tickCode=('tick_code', (), None), wearCode=('wear_code', (), None),
+    tryCode=('try_code', (), None), tickCode=('tick_code', (), None), wearCode=('wear_code', (), None), wearSet=('wear_set', (), None),
     saveCode=('save_code', (), None), takeFromCode=('take_from_code', (), None), closeCode=('close_code', (), None),
     lookLink=('look_link', (), None), addLink=('add_link', (), 'link'), dropAdded=('drop_added', (), None),
     closeLink=('close_link', (), None), check=('check', (), None), lookPlaces=('look_places', (), None),
@@ -685,6 +685,11 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         def wearCode(self):
             self.run('wearCode')
 
+        @Slot(str, str, str)
+        def wearSet(self, plugin, code, name):
+            """A set of a plugin, as a level of one's own."""
+            self.run('wearSet', plugin, code, name)
+
         @Slot()
         def saveCode(self):
             self.run('saveCode')
@@ -735,6 +740,11 @@ def create(parent, folder, page=None, ask_facts=None, making=None, queued=None, 
         def mend(self):
             """Only what cannot be used here is changed for what can; the level's own default where nothing of its kind can."""
             self.run('mend')
+
+        @Slot(str)
+        def turnOn(self, plugin):
+            """The plugin that brings a piece of the level is off."""
+            self.do('turn_on', plugin)
 
         # --- where new models are saved -------------------------------------------------------------------------
         @Slot()

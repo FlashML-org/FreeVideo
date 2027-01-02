@@ -88,8 +88,9 @@ MESSAGES = {
 # What goes with an error's code. limit: how many (files, pixels of one); needed, free: bytes (no_space);
 # mask, image: the sizes that do not agree, [width, height] each (mask_size). said, said_next: what the node itself says is wrong and
 # what to do about it, in the languages it gives, and by: which plugin (plugin_refused; plugin_refuse). agent: what the person's own
-# agent is called, agent_said: why it could not do what it was asked, as it said it.
-TOLD = ('port', 'index', 'limit', 'needed', 'free', 'mask', 'image', 'said', 'said_next', 'by', 'agent', 'agent_said')
+# agent is called, agent_said: why it could not do what it was asked, as it said it. at, boxes: where each of several things is that
+# the words may mean, and when in the video, in seconds (find_several).
+TOLD = ('port', 'index', 'limit', 'needed', 'free', 'mask', 'image', 'said', 'said_next', 'by', 'agent', 'agent_said', 'at', 'boxes')
 
 
 def is_reference(value):
@@ -410,9 +411,9 @@ def preparing(row):
 
 def asking(row):
     """{agent: {name, state, about}} while the person's own agent is asked for a node, {found: what was found on its video} and {take, takes: which
-    attempt it is from the second on, of how many at most}; each only where there is one."""
+    attempt it is from the second on, of how many at most}; each only where there is one. {finding: True}: FreeVideo itself looks for the place."""
     state = (row.get('_plugin') or {}) if row.get('status') in ('queued', 'running') else {}
-    agent = dict(agent=dict(state['agent'], about=state.get('stage') or 'words')) if state.get('agent') else {}
+    agent = dict(agent=dict(state['agent'], about=state.get('stage') or 'words')) if state.get('agent') else dict(finding=True) if state.get('stage') == 'find' else {}
     return dict(agent, **{key: state[key] for key in ('found', 'take', 'takes') if state.get(key)})
 
 
@@ -509,7 +510,7 @@ def poll(jobs, row):
             jobs.touch(row, status='running', started_at=jobs.clock())
     elif state['state'] == 'done':
         jobs.finish(row, 'succeeded', result=dict(result(row.get('plugin_makes') or {}, state.get('outputs')),
-                                                **(dict(looked=state['looked']) if state.get('looked') else {})))
+                                                **{name: state[name] for name in ('looked', 'unasked') if state.get(name)}))
     elif state['state'] == 'stopped' or state.get('error') == 'interrupted' and row.get('cancel_requested'):
         jobs.finish(row, 'cancelled', error=dict(code='cancelled'))
     else:

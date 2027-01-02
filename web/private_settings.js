@@ -62,11 +62,11 @@ export function privacySettings(t, api) {
     // The encoding cache.
     const cacheSize = el('span', 'st-sz'); cacheSize.setAttribute('role', 'status');
     const limit = el('select'); limit.setAttribute('aria-label', t('Cache limit', '缓存上限'));
-    for (const gb of [1, 2, 5, 10, 20]) { const option = el('option', '', `${gb} GB`); option.value = String(gb * 1e9); limit.append(option); }
+    for (const gb of [1, 2, 5, 10, 20, 50, 100, 0]) { const option = el('option', '', gb ? `${gb} GB` : t('No limit', '不限')); option.value = String(gb ? gb * 1e9 : 2 ** 40); limit.append(option); }
     limit.value = String(2e9);
     const clear = button(t('Clear cache', '清除缓存')); clear.disabled = true;
     const cache = row({iconName: 'disk', title: t('Cache', '缓存'), sub: t('Kept so a repeated prompt or image starts sooner', '让重复的提示词和图片更快开始'), end: [cacheSize, clear]});
-    const cacheLimit = row({title: t('Cache limit', '缓存上限'), sub: t('When it is full, what has gone unused longest goes first', '存满后先删除最久没有使用的'), end: [segmented(limit, {label: t('Cache limit', '缓存上限')})]});
+    const cacheLimit = row({title: t('Cache limit', '缓存上限'), sub: t('When it is full, what has gone unused longest goes first', '存满后先删除最久没有使用的'), end: [segmented(limit, {label: t('Cache limit', '缓存上限'), cls: 'st-private-limit'})]});
     const busyWhy = t('Available when nothing is being generated.', '没有正在生成的任务时可用。');
     const usage = async () => {
         try {
@@ -152,6 +152,13 @@ if (typeof document !== 'undefined' && !document.querySelector('style[data-fv-pr
 .st-private-cell img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:var(--fv-rad-pic,12px);background:var(--fv-ctl-bg,#0002)}
 .st-private-cell figcaption,.st-private-size{font-size:var(--fv-fs-1,12px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .st-private-status{font-size:var(--fv-fs-1,12px);line-height:var(--fv-lh-1,16px);color:var(--fv-fg3);padding:var(--fv-sp-8,8px) var(--fv-sp-16,16px) var(--fv-sp-12,12px)}
-.st-private-status:empty{padding:0 0 var(--fv-sp-16,16px)}`;
+.st-private-status:empty{padding:0 0 var(--fv-sp-16,16px)}
+/* On a phone the eight choices of the limit stand in two lines of four, the last column as wide as its words. The mark that
+   slides under the chosen one knows a single line: here the chosen key has that ground itself. */
+@media (max-width:560px){dialog.fv-set .st-seg.st-private-limit{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(max-content,1fr);width:100%}
+dialog.fv-set .st-seg.st-private-limit .ink{display:none}
+dialog.fv-set .st-seg.st-private-limit button{padding:0 var(--fv-sp-4)}
+dialog.fv-set .st-seg.st-private-limit button[aria-checked=true]{background:rgb(255 255 255 / .14)}
+:root[data-theme=light] dialog.fv-set .st-seg.st-private-limit button[aria-checked=true]{background:#fff;box-shadow:0 1px 2px rgb(30 40 60 / .16),0 0 0 .5px rgb(30 40 60 / .08)}}`;
     document.head.append(style);
 }

@@ -355,7 +355,7 @@ def _query(query):
 def _usage_query(query):
     """Same canvas/material fields as capabilities, plus this request's duration/profile."""
     from .geometry import geometry
-    from .tiers import TIERS, STEP_CACHES
+    from .tiers import TIERS, step_cache_known
     kind = query.get('kind', 'video')
     if kind not in ('video', 'image'):
         raise ValueError('Unsupported generation kind.')
@@ -385,7 +385,7 @@ def _usage_query(query):
     cache = query.get('step_cache', defaults['step_cache'])
     cache = None if cache in (None, 'none', '') else cache
     upscale = float(query.get('upscale_factor', defaults['upscale']))
-    if steps < 1 or not 0 <= refine <= 31 or cache not in STEP_CACHES or upscale not in (1.2, 1.5, 2):
+    if steps < 1 or not 0 <= refine <= 31 or not step_cache_known(cache) or upscale not in (1.2, 1.5, 2):
         raise ValueError('Unsupported sampling profile.')
     if 'frames' in query and 'seconds' in query:
         raise ValueError('Specify frames or seconds, not both.')
@@ -556,7 +556,7 @@ def custom_estimate(snapshot, query):
 
 def _custom_query(query):
     """The custom request's numbers, each checked; ValueError names the first one that is wrong."""
-    from .tiers import STEP_CACHES
+    from .tiers import step_cache_known
     from .two_pass import SCALES
 
     def whole(name, low, high):
@@ -573,7 +573,7 @@ def _custom_query(query):
     if not flags['any_first']:
         del flags['any_first']
     cache = query.get('step_cache') or None
-    if cache not in STEP_CACHES:
+    if not step_cache_known(cache):
         raise ValueError('Unknown step cache.')
     upscale = query.get('upscale', '2')
     scales = {'%g' % value: value for value in SCALES}

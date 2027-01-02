@@ -249,7 +249,8 @@ def launch(candidate, home, folder, *, token='', popen=None):
     previous = source.ACTIVE['folder'].name if source.ACTIVE else None
     entries = [folder.name] + ([previous] if previous and previous != folder.name else [])
     from .linux_bundle import child_environment, appimage
-    env = dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=str(home), PYINSTALLER_RESET_ENVIRONMENT='1')
+    from .start_program import environment
+    env = environment(appimage() or sys.executable, dict(child_environment(), FREEVIDEO_LAUNCHER_HOME=str(home)))
     if token:
         env['GITHUB_TOKEN'] = token
     executable = str(appimage() or sys.executable)

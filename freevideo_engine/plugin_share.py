@@ -69,6 +69,14 @@ def link(plugin_id):
     return '%s/p/%s' % (SITE, plugin_id)
 
 
+PAGES_UP = False       # whether SITE has the plugins' pages; until then each of their addresses is a page that does not exist
+
+
+def shared(plugin_id, source):
+    """The address to give other people: its page, or while there are none its repository on GitHub (`source`), which FreeVideo installs from too."""
+    return link(plugin_id) + '/' if PAGES_UP else source
+
+
 def _bare(text):
     return re.sub(_SEP, '', text)
 

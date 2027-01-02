@@ -415,9 +415,12 @@ def _packages(folder):
     another folder or another FreeVideo has another place."""
     import hashlib
     import sys
-    from . import plugin_host
+    from . import plugin_host, plugin_requirements
+    named = plugin_requirements.file_of(folder)
+    if named is None:
+        return None
     try:
-        wanted = (folder / 'requirements.txt').read_bytes()
+        wanted = named.read_bytes()
     except OSError:
         return None
     told = '\0'.join((str(folder), sys.executable, sys.version, plugin_host.engine_constraints())).encode('utf-8', 'surrogateescape')

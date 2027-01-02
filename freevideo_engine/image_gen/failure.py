@@ -348,6 +348,7 @@ class Context:
         self.step_at, self.step_seconds = None, []
         # Every try of this picture that ran out of memory, and what it was held to.
         self.shortages = []
+        self.card_wait = {}     # how long it waited for room on the card (card_wait.Wait.record)
         self.asked = None   # what was asked for, and what was free on the card then (the service's as_it_worked)
         self.update_request(value)
 
@@ -521,6 +522,8 @@ class Context:
             service['h3_plan'] = dict(self.h3_plan)
         if self.card:
             service['card'] = dict(self.card)
+        if self.card_wait:
+            service['card_wait'] = dict(self.card_wait)
         if self.shortages:
             service['shortages'] = [dict(fact) for fact in self.shortages]
         if self.step_seconds:

@@ -465,6 +465,11 @@ def highlights_problem(value):
     return None
 
 
+def highlights_that_fit(value):
+    """Those of `value` the page has room for: one that is too long is left out, and the plugin is listed without it."""
+    return [v for v in value if highlights_problem([v]) is None][:HIGHLIGHTS]
+
+
 def _example_problems(example):
     if not isinstance(example, dict) or 'video' not in example or set(example) - set(MEDIA):
         return ['example must have a video and may have a poster']
@@ -909,7 +914,7 @@ def add_version(entry, row):
 
 
 # Where clients fetch archives. Clients never read the per-plugin files of the repository: they read the signed, layered list
-# (LAYER_ADDRESSES), so a mirror (GitHub, ModelScope) can only serve what the registry signed.
+# (LAYER_ADDRESSES), so a mirror (GitHub, jsDelivr) can only serve what the registry signed.
 # The registry packs every version itself (authors never upload one) and keeps it in its own repository: one release per
 # plugin tagged <owner>__<name>, with one <version>.zip per version (never replaced) and a ping.txt, which nothing reads.
 # ModelScope can hold a second copy. Whichever serves it, an archive counts only when its sha256 is the one in the checked
@@ -986,8 +991,10 @@ KEYS_AT_MOST = 2
 MOST_ROOT = 64 * 1024
 MOST_SNAPSHOT = 4 * 1024 * 1024
 MOST_FILE = 32 * 1024 * 1024
+# The second serves the same branch without an account of ours; it may be some hours behind, and an older list than the last one
+# accepted is refused as anywhere (serial).
 LAYER_ADDRESSES = ('https://raw.githubusercontent.com/FlashML-org/FreeVideo-plugins/dist/',
-                   'https://modelscope.cn/models/BowenXue/FreeVideo-plugins/resolve/master/dist/')
+                   'https://cdn.jsdelivr.net/gh/FlashML-org/FreeVideo-plugins@dist/')
 LAYER_PATH = re.compile(r'(?:root/[1-9][0-9]{0,8}\.json|root\.json|snapshot\.json|summary\.json\.gz'
                         r'|(?:entries|details|compat)/[0-9a-f]{2}\.json)')
 

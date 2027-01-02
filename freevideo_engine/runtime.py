@@ -111,6 +111,7 @@ class Engine:
     model_kind = base_model.HYBRID   # base_model.describe of the prepared weights
     shifts = base_model.shifts(base_model.HYBRID)
     renoise = None
+    step_rule = None        # of a plugin (step_rule_plugin)
     interval_heads = None   # those of an acceleration LoRA that has output heads for parts of the sampling time
 
     @torch.no_grad()
@@ -127,7 +128,7 @@ class Engine:
                  task='t2va', stream_weights=False, canvas=None, head_parallelism=1,
                  residual_offload=False, device_backend=None, gpu_allocation_bytes=None,
                  fetch_tables=True, adaln_task=None, step_cache=None, fast_tier=None, should_stop=None, shifts=None,
-                 sparse_attention=None, weight_delta=None, renoise=None, step_points=None):
+                 sparse_attention=None, weight_delta=None, renoise=None, step_points=None, step_rule=None):
         from .step_cache import requested
         requested(step_cache)  # Validate the effective selection before loading weights.
         from . import sparse_attention as sparse
@@ -247,7 +248,7 @@ class Engine:
                                          varlen_smooth_k=varlen_smooth_k, device_backend=self.device_backend)
         self.model_kind = base_model.describe(manifest)
         self.shifts = base_model.shifts(self.model_kind, shifts)
-        self.renoise = renoising_passes(renoise)
+        self.renoise, self.step_rule = renoising_passes(renoise), step_rule
         model = base_model.skeleton(self.base, Path(checkpoint), self.model_kind)
         validate_catalog(manifest, len(model.transformer_blocks))
         self.nonlocal_reserve_bytes, self.host_view_reserve_bytes = pass_reserves(
@@ -715,6 +716,8 @@ class Engine:
             self.config['weight_delta'] = dict(weight_delta)
         if renoise:
             self.config['renoise'] = renoise
+        if step_rule is not None:
+            self.config['step_rule'] = step_rule
         if step_points is not None:
             self.config['step_points'] = list(step_points)
         if sparse_asked is not None:
@@ -746,7 +749,7 @@ class Engine:
         return change_weights(self, settings)
 
     @torch.no_grad()
-    def set_sampling(self, steps, step_cache=None, shifts=None, task=None, adaln_task=None, renoise=None, step_points=None):
+    def set_sampling(self, steps, step_cache=None, shifts=None, task=None, adaln_task=None, renoise=None, step_points=None, step_rule=None):
         """Sample the next video with another step count, step cache or time shifts, or for another task (with a first frame,
         with references); the model weights stay where they are.
 
@@ -789,9 +792,9 @@ class Engine:
         if task != self.task:
             self.refined_text_memo = {}
         self.steps, self.shifts, self.raw_grid, self.task, self.adaln_task = steps, asked, grid, task, table_task
-        self.renoise = renoising_passes(renoise)
+        self.renoise, self.step_rule = renoising_passes(renoise), step_rule
         self.config.update(settings, steps=steps, task=task)
-        for name in ('step_cache', 'shifts', 'adaln_task', 'renoise', 'step_points'):
+        for name in ('step_cache', 'shifts', 'adaln_task', 'renoise', 'step_points', 'step_rule'):
             self.config.pop(name, None)
         if table_task != task:
             self.config['adaln_task'] = table_task
@@ -801,6 +804,8 @@ class Engine:
             self.config['step_cache'] = step_cache
         if renoise:
             self.config['renoise'] = renoise
+        if step_rule is not None:
+            self.config['step_rule'] = step_rule
         if step_points is not None:
             self.config['step_points'] = list(step_points)
 
@@ -854,7 +859,13 @@ class Engine:
         grid = None if kwargs.get('refine_schedule') is not None and vars(self).get('fast') is None else self.raw_grid
         with using(grid), renoising(seed), heads_of_steps(self, kwargs.get('refine_schedule')) as headed, \
                 configuration(self, compute_options), modulation(self, kwargs.get('refine_schedule')) as prepared:
-            result = self._sample(*args, **kwargs)
+            if self.step_rule is None:
+                result = self._sample(*args, **kwargs)
+            else:
+                from .step_rule_plugin import sampling
+                with sampling(self.step_rule, kwargs.get('refine_steps') or self.steps, kwargs.get('seed', args[1] if len(args) > 1 else 0)) as rule:
+                    result = self._sample(*args, **kwargs)
+                result[2]['step_rule'] = rule.stats()
             if headed is not None:
                 result[2]['interval_heads'] = headed
             if prepared is not None:
@@ -914,7 +925,7 @@ class Engine:
         kept_sound = continuation is not None and bool(continuation.get('video_only'))
         first_steps = (step_state is not None and not refining
                        and (self.task.startswith('ref2va') or not kept_sound and self.task in ('t2va', 'i2va', 'l2va', 'fl2va'))
-                       and (cache_plan is None or cache_plan[0] == 'easycache-av'))
+                       and (cache_plan is None or cache_plan[0] == 'easycache-av' or cache_plan[2] == 'plugin'))
         if first_steps:
             step_state.with_cache = None if cache_plan is None else (cache_plan[0], cache_plan[1], self.steps)
             step_state.fixed_audio = kept_sound
@@ -1099,11 +1110,22 @@ class Engine:
                     # historical peak into fictional activation workspace.
                     cache_peak = max(pass_cache.get('peak_cache_bytes', 0), cached)
                     pass_cache['peak_cache_bytes'] = cache_peak
-                    base_peak = max(pass_cache.get('workspace_peak_bytes', 0), peak - cache_peak)
+                    planned = getattr(owner, 'planned_layers', None)
+                    # With every planned block on the card, also where some were not in the step that was measured.
+                    base_peak = max(pass_cache.get('workspace_peak_bytes', 0),
+                                    peak - cache_peak + (0 if planned is None else planned.missing_at(peak)))
                     pass_cache['workspace_peak_bytes'] = base_peak
+                    if planned is not None:
+                        base_peak -= planned.saved()
+
+                        def fewer(limit):
+                            given = planned.give_back(base_peak - limit + 512 * 2**20)
+                            return base_peak - (given or 0)
                     live_budget = budget_refresh('sample', lambda limit: offloader.cache_between_steps(
                         min(cached, max(0, limit - base_peak - 512 * 2**20)), allow_growth=False),
-                        workspace=base_peak)
+                        workspace=base_peak, **({} if planned is None else dict(fewer=fewer)))
+                    if planned is not None:
+                        base_peak = pass_cache['workspace_peak_bytes'] - planned.saved()
                     if watch is not None and type(live_budget) is int:
                         # After the refresh: a cut since the last layer's read
                         # is in `live_budget`. The planned group's workspace
@@ -1113,7 +1135,7 @@ class Engine:
                         wide = watch.restore_if_room(live_budget)
                         if wide is not None:
                             base_peak = max(base_peak, wide)
-                            pass_cache['workspace_peak_bytes'] = base_peak
+                            pass_cache['workspace_peak_bytes'] = base_peak + (0 if planned is None else planned.saved())
                             offloader.cache_between_steps(
                                 min(offloader.cached_bytes(), max(0, live_budget - base_peak - 512 * 2**20)),
                                 allow_growth=False)
@@ -1140,6 +1162,9 @@ class Engine:
                         allowance = pass_cache_allowance(cache_budget, base_peak, free + held,
                             gpu_reserve_bytes, None if commit is None else commit + held,
                             device_free=None if headroom is None else headroom + held)
+                        if planned is not None and planned.off and allowance > 0:
+                            # Those planned to be there come first, then what is kept because there is room.
+                            allowance = max(0, allowance - planned.come_back(allowance))
                         pass_cache.update(gpu_budget_bytes=live_budget, measured_peak_reserved_bytes=peak,
                             live_free_bytes=free, commit_available_bytes=commit, admitted_bytes=allowance,
                             device_headroom_bytes=headroom)
@@ -1147,6 +1172,8 @@ class Engine:
                         # transfer on a subsequent step. The two-step refine
                         # pass therefore cannot benefit from a late fill.
                         offloader.cache_between_steps(allowance, allow_growth=len(self) + 1 < active_steps)
+                    if planned is not None:
+                        planned.step_begins()
                 elif (len(self) == 1 and pass_cache_budget_bytes is not None and allow_smaller_canvas
                         and owner.canvas is not None and canvas['video_tokens'] < owner.canvas['video_tokens']):
                     from .two_pass import pass_cache_allowance
@@ -1177,6 +1204,9 @@ class Engine:
                 if progressive:
                     # Layers whose planes the background took become pinned here, at an idle boundary.
                     progressive[0].at_boundary(value, active_steps - len(self))
+                if len(self) < active_steps:
+                    from .host_give import between_steps
+                    between_steps(owner, offloader)
                 # After the cache changes above: what the remaining steps need.
                 waiting = getattr(offloader, 'drive_layers', None)
                 owner.drive_layers = waiting() if waiting is not None else None
@@ -1243,6 +1273,9 @@ class Engine:
                 trial = None        # another pass than the one it was planned for
             watch = LayerWatch(self, source, pass_cache=pass_cache, **({'trial': trial} if trial else {}))
             watch.steps = active_steps
+            progress.pace = watch.pace
+            from .resident_layers import of_engine
+            self.planned_layers = of_engine(self)
         try:
             if self.cache_refined_text:
                 if condition_schedule:
@@ -1286,6 +1319,14 @@ class Engine:
                 if watch is not None:
                     from .step_pressure import drive_seconds
                     watch.waited = lambda: drive_seconds(offloader)
+                    if hasattr(offloader, 'give_back'):
+                        watch.give_back, watch.all_given = offloader.give_back, False
+                    if self.planned_layers is not None:
+                        watch.give_planned, watch.all_given = self.planned_layers.give_back, False
+                        if type(limit := getattr(source, 'cut', lambda: None)()) is int:
+                            # The pass begins under less than it was planned for, and its first step is not measured yet.
+                            self.planned_layers.fit(limit, self.config, canvas)
+                        self.planned_layers.pass_begins()
                     if sparse is not None:
                         watch.kind = lambda layer: bool(sparse.wants(layer - 1))
                 from .step_cache import begin_pass, end_pass
@@ -1305,6 +1346,8 @@ class Engine:
                         step_state.cache = cache
                         if resumed:
                             step_state.restore_cache(self.device_backend.device)
+                from .host_give import between_steps
+                between_steps(self, offloader)
                 try:
                     if first_steps:
                         if video_mask is not None:
@@ -1364,6 +1407,8 @@ class Engine:
                            'torch_peak_reserved_bytes': self.device_backend.max_memory_reserved()}
                 if watch is not None:
                     sampled['step_pressure'] = watch.result()
+                    if self.planned_layers is not None and (left := self.planned_layers.record()):
+                        sampled['planned_layers'] = left
                     sampled['torch_peak_allocated_bytes'], sampled['torch_peak_reserved_bytes'] = watch.peaks(
                         sampled['torch_peak_allocated_bytes'], sampled['torch_peak_reserved_bytes'])
                 if refining:
@@ -1398,6 +1443,8 @@ class Engine:
         allocated, reserved = self.device_backend.max_memory_allocated(), self.device_backend.max_memory_reserved()
         if watch is not None:
             sampled['step_pressure'] = watch.result()
+            if self.planned_layers is not None and (left := self.planned_layers.record()):
+                sampled['planned_layers'] = left
             allocated, reserved = watch.peaks(allocated, reserved)
         sampled.update(sample_seconds=elapsed, torch_peak_allocated_bytes=allocated, torch_peak_reserved_bytes=reserved)
         return latents, audio, sampled
@@ -1529,14 +1576,26 @@ class Engine:
         for module in self.transformer.modules():
             for kind in ('_parameters', '_buffers'):
                 for name, tensor in getattr(module, kind).items():
-                    if tensor is None or tensor.device.type != device:
-                        continue
+                    if tensor is None or tensor.device.type != device or not tensor.numel():
+                        continue        # a block that left the card (resident_layers) has nothing there
                     storage = tensor.untyped_storage()
                     if storage.data_ptr() in storages or storage.nbytes() != tensor.numel() * tensor.element_size():
                         return None
                     storages.add(storage.data_ptr())
                     found.append((module, kind, name))
         return found
+
+    planned_layers = None       # resident_layers.ResidentLayers of the pass under way, and after it while some of them are off the card
+
+    host_desk = None            # host_give.Desk of the request under way
+
+    def as_planned(self):
+        """Blocks that left the card for other programs are back on it. False: there is no room for them."""
+        if self.planned_layers is None or not self.planned_layers.off:
+            return True
+        from . import room
+        self.planned_layers.come_back(room.left() or 0)
+        return not self.planned_layers.off
 
     @torch.no_grad()
     def park(self):
@@ -1619,6 +1678,7 @@ class Engine:
         if vars(self).get('cursor') is not None:
             self.cursor.release()
         self.refine_tables = None
+        self.planned_layers = None      # it holds the blocks
         self.transformer = None
         self.refined_text_memo.clear()
         self.offload_layers = []

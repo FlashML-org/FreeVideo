@@ -95,8 +95,13 @@ def usable(data, piece_id, machine):
     piece = data['pieces'].get(piece_id)
     if piece is None:
         return 'unknown'
+    gone = (piece.get('brought') or {}).get('gone')        # it was there once (plugin_pieces)
+    if gone:
+        return {'off': 'plugin_off', 'stopped': 'plugin_stopped'}.get(gone, 'plugin_removed')
     if piece.get('state') == 'planned':
         return 'planned'
+    if (piece.get('brought') or {}).get('failed'):
+        return 'failed'             # two videos in a row (plugin_trouble)
     if 'needs_kernel' in piece and piece['needs_kernel'] not in (machine.get('kernels') or ()):
         return 'kernel'
     need = piece.get('needs_machine', {})

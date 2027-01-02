@@ -633,17 +633,19 @@ class Shelf(test_beside_install.Installed):
         folder = self.root / 'models/vdn'
         folder.mkdir(parents=True)
         (folder / 'a.safetensors.replaced-20261201').write_bytes(b'theirs')
+        (folder / 'a.safetensors.set-aside-1798790400123456789').write_bytes(b'another')
+        (folder / 'c.set-aside-by-me').write_bytes(b'mine')
         (folder / 'a.safetensors').write_bytes(b'new')
         (folder / 'b.replaced-notes').write_bytes(b'mine')
-        self.assertEqual(self.others()['replaced']['bytes'], 6)
+        self.assertEqual(self.others()['replaced']['bytes'], 13)
         model_shelf.tidy(self.root)
-        self.assertTrue((folder / 'a.safetensors.replaced-20261201').is_file())
+        self.assertTrue((folder / 'a.safetensors.replaced-20261201').is_file() and (folder / 'a.safetensors.set-aside-1798790400123456789').is_file())
         model_shelf.clean(self.root, 'all')
         self.over()
-        self.assertEqual(self.others()['replaced']['bytes'], 6)      # perhaps a person's own
+        self.assertEqual(self.others()['replaced']['bytes'], 13)      # perhaps a person's own
         model_shelf.clean(self.root, 'replaced')
         self.over()
-        self.assertEqual(sorted(path.name for path in folder.iterdir()), ['a.safetensors', 'b.replaced-notes'])
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ['a.safetensors', 'b.replaced-notes', 'c.set-aside-by-me'])
 
     def test_the_programs_of_earlier_versions_go_and_can_be_gone_back_to(self):
         home, rows = self.root / 'launcher home', []

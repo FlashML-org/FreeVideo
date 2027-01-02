@@ -539,6 +539,10 @@ def run_error(port, text, run):
             error.update(code='out_of_memory', retryable=True)
         elif failure.get('kind'):
             error.setdefault('failure_kind', failure['kind'])
+        stop = _read(run.with_name('comfy-request.json')).get('memory_stop')
+        if isinstance(stop, dict) and error['code'] in ('generation_failed', 'out_of_memory'):
+            # Reading the prompt leaves no engine receipt: this record is what knows that the card's memory was the reason.
+            error.update(code='out_of_memory', retryable=True, memory_stop=stop)
         debug = run.with_suffix('.debug.json')
         if debug.is_file():
             error['report'] = port.file_view(port.output_relative(debug))

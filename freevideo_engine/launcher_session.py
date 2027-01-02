@@ -317,6 +317,9 @@ class Session:
     not_packages = ()          # (file name, kind) of what was dropped as an offline package and is none
     video_waits = False        # the video model's installation was pressed while another model downloads: it is planned after that
 
+    _look = (None, {})         # (the thread that looks, what it has asked so far): one_look
+    aside = None               # launcher_aside.Aside once the window is there: what it shows of the disk is asked beside it
+
     def __init__(self, source=None, *, controller=None, store=None, updater=None, smoke=False, unattended=False):
         from .offline_packages import Importer
         from .installation_cleanup import Cleaner
@@ -324,6 +327,7 @@ class Session:
         self.cleaner = Cleaner()
         self.importer = Importer()
         self.imported_batch = None
+        self._beside = {}               # the long questions put once (beside)
         self.restoring = False          # an import that brings an installation's own files back, and then opens it
         self.other_package = False      # the package chosen for that was not the one the installation was made from
         self.import_retry = None
@@ -449,8 +453,10 @@ class Session:
             identity = current_build()
             if identity:
                 self.updater = UpdateClient(identity, launcher_root(), language=self.language)
+                self.updater.making = self._makes_videos
                 from . import launcher_update
                 launcher_update.connection = lambda: launcher_update.connection_of(self.engine_root)
+                launcher_update.settings_file = lambda: launcher_update.settings_file_of(self.engine_root)
         candidate = None
         if self.updater and not smoke:
             try:
@@ -805,14 +811,65 @@ class Session:
         except Exception:       # noqa: BLE001 - then the key only tries again
             return False
 
+    def one_look(self, look):
+        """What the window is given in one go is asked of the disk once: a slow disk would hold the window once per question. Only for
+        the thread that looks, and only until it has looked."""
+        before, self._look = self._look, (threading.get_ident(), {})
+        try:
+            return look()
+        finally:
+            self._look = before
+
     def engine_root(self):
-        if self.form['engine'].strip():
-            return Path(plain(resolved(Path(self.form['engine']).expanduser())))
-        if self.form['new_comfy']:
-            return Path(plain(installed_files.chosen(self.form['destination'])[1]))
-        if self.form['comfy'].strip():
-            return Path(plain(installed_files.engine_beside(installed_files.existing(self.form['comfy']))))
+        whose, known = self._look
+        if whose != threading.get_ident():
+            return self._find_engine_root(self.form)
+        asked = tuple(self.form[name] for name in ('engine', 'new_comfy', 'destination', 'comfy'))
+        if asked not in known:
+            try:
+                form = dict(self.form)
+                known[asked] = self.seen(('engine folder', asked), lambda: self._find_engine_root(form))
+            except (OSError, ValueError) as error:
+                known[asked] = error
+        if isinstance(known[asked], Exception):
+            raise known[asked]
+        return known[asked]
+
+    def _find_engine_root(self, form):
+        if form['engine'].strip():
+            return Path(plain(resolved(Path(form['engine']).expanduser())))
+        if form['new_comfy']:
+            return Path(plain(installed_files.chosen(form['destination'])[1]))
+        if form['comfy'].strip():
+            return Path(plain(installed_files.engine_beside(installed_files.existing(form['comfy']))))
         raise ValueError(self.t('Choose your installation folder first.', '请先选择安装位置。'))
+
+    def seen(self, name, ask):
+        """What the disk says: the last answer while the window is drawn (one_look), once there is an Aside. Whatever is decided on it, an
+        update begun by itself above all, asks the disk."""
+        drawing = self._look[0] == threading.get_ident()
+        return self.aside.ask(name, ask) if drawing and self.aside and self.aside.mine() else ask()
+
+    def beside(self, name, ask):
+        """The answer to a long question, asked once on a thread of its own while the window goes on; None until it is there."""
+        if not (self.aside and self.aside.mine()):
+            return ask()
+        if name not in self._beside:
+            found = self._beside[name] = []
+
+            def run():
+                try:
+                    found.append(ask())
+                except Exception:       # noqa: BLE001 - said in the log; nothing is done on it
+                    log_error(__import__('traceback').format_exc())
+                    found.append(False)
+            threading.Thread(target=run, name='freevideo-beside', daemon=True).start()
+        return self._beside[name][0] if self._beside[name] else None
+
+    def acted(self):
+        """The person has done something: what the disk said before counts no more."""
+        if self.aside:
+            self.aside.forget()
 
     def install_continues(self):
         """The first page's folder holds an installation the person cancelled or that was cut off: its key goes on with it."""
@@ -820,7 +877,8 @@ class Session:
             return False
         from . import engine_install
         try:
-            return engine_install.stopped(self.engine_root())
+            root = self.engine_root()
+            return self.seen(('install stopped', str(root)), lambda: engine_install.stopped(root))
         except (OSError, ValueError):
             return False
 
@@ -943,6 +1001,19 @@ class Session:
                                         dict(example='http://127.0.0.1:7890'))) from None
             if proxy.chosen() != before:
                 self._engine_write(lambda root: self.probe.select(root))        # a download under way takes the new way
+            return
+        if key in ('speed_limit', 'connections'):
+            # Empty for none. Digits typed wide, and a comma before the decimals, are read as meant.
+            import unicodedata
+            text = unicodedata.normalize('NFKC', str(value)).strip()
+            form = r'\d+' if key == 'connections' else r'\d+([.,]\d*)?|[.,]\d+'
+            number = None if not text else float(text.replace(',', '.')) if re.fullmatch(form, text, re.ASCII) else 0
+            from .download_settings import NotUsable
+            try:
+                self._engine_write(lambda root: self.probe.set_numbers(root, **{key: number if number is None or number % 1 else int(number)}))
+            except NotUsable:
+                raise ValueError(self.t('Enter a whole number, 1 or more', '请填写 1 或更大的整数') if key == 'connections' else
+                                 self.t('Enter a number above 0', '请填写大于 0 的数')) from None
             return
         if key == 'mirror_address':
             # Asked before the usual sources for model files; empty for none.
@@ -1313,7 +1384,8 @@ class Session:
     def installed_machine(self):
         """machine.json of the installation this form points at; empty before one is ready."""
         try:
-            value = json.loads((self.engine_root() / 'machine.json').read_text(encoding='utf-8'))
+            file = self.engine_root() / 'machine.json'
+            value = self.seen(('machine', str(file)), lambda: json.loads(file.read_text(encoding='utf-8')))
         except (OSError, ValueError, TypeError):
             return {}
         return value if isinstance(value, dict) and value.get('ready') else {}
@@ -1976,13 +2048,15 @@ class Session:
         source = (getattr(self.controller, 'selection', None) or {}).get('source')
         if not source or source in self.code_replaced:
             return
-        self.code_replaced = self.code_replaced | {source}
         from .desktop_runtime import compare_source, source_damaged
+        other = self.beside(('code', source), lambda: compare_source(self.source, source) is False or source_damaged(source, self.source))
+        if other is None:
+            return                      # two whole copies are being read: said at a later turn
+        self.code_replaced = self.code_replaced | {source}
         from .release_notes import older
         self.bundled_identity = self.stamped(self.source, self.bundled_identity)
         self.engine_identity = self.stamped(source, self.engine_identity)
-        if (older(self.bundled_identity[1], self.engine_identity[1])
-                or compare_source(self.source, source) is not False and not source_damaged(source, self.source)):
+        if older(self.bundled_identity[1], self.engine_identity[1]) or not other:
             return
         self._install_code_first()
 
@@ -2212,7 +2286,8 @@ class Session:
         """The MiniMax H3 Image files of this machine: its weights tier plus the shared files."""
         from .image_gen import image_pack
         try:
-            vram = json.loads((Path(self.engine_root()) / 'machine.json').read_text(encoding='utf-8')).get('vram_gib')
+            file = Path(self.engine_root()) / 'machine.json'
+            vram = self.seen(('machine', str(file)), lambda: json.loads(file.read_text(encoding='utf-8'))).get('vram_gib')
         except (OSError, ValueError, TypeError, AttributeError):
             vram = None
         return 'h3-image:' + image_pack.default_tier(vram)
@@ -2362,7 +2437,7 @@ class Session:
                 pass
         try:
             folder = folder.expanduser()
-            free = disk_space.free_bytes(folder)
+            free = self.seen(('free space', str(folder)), lambda: disk_space.free_bytes(folder))
             row = getattr(self.controller, 'state', None) or {}
             if row.get('status') == 'review':
                 key = disk_space.disk_key(folder)
@@ -2391,7 +2466,7 @@ class Session:
         group = self.h3_group() if model == 'h3-image' else 'image'
         title = ('MiniMax H3 Image', 'MiniMax H3 Image') if model == 'h3-image' else NAMES['image']
         try:
-            total = sum(r['bytes'] for r in image_pack.rows(group=group))
+            total = self.seen(('picture model', group), lambda: sum(r['bytes'] for r in image_pack.rows(group=group)))
         except image_pack.PackError:
             total = 0
         if not self.installation_engine():
@@ -2591,7 +2666,7 @@ class Session:
         """The prompt model as a row of the download card and as the suggestion on the home page."""
         from .prompt_vlm import assets
         try:
-            spec = assets.catalog()
+            spec = self.seen('prompt model', assets.catalog)
         except (OSError, ValueError):
             # Without its model list the row can neither be described nor offered, but
             # a missing resource must not take the whole launcher page down with it.
@@ -2608,7 +2683,8 @@ class Session:
             folder = Path(self.form['destination'] if self.form['new_comfy'] else self.form['comfy'])
             if engine:
                 folder = engine
-            enough = disk_space.free_bytes(folder.expanduser()) >= total + 2 * 2**30
+            folder = folder.expanduser()
+            enough = self.seen(('free space', str(folder)), lambda: disk_space.free_bytes(folder)) >= total + 2 * 2**30
         except Exception:  # A page reading the disk must never fail to draw.
             enough = True
         failure = ''
@@ -3449,6 +3525,13 @@ class Session:
             self.queue_thread.start()
         return self.queue_state
 
+    def _makes_videos(self):
+        """For a thread of its own: it waits for the answer. Not where the person restarts without waiting for the video."""
+        from .comfy_launcher_runtime import queue_busy
+        if self.update_force or self.controller.state.get('status') not in ('open', 'restart-required'):
+            return False
+        return queue_busy((self.controller.selection or self.selected or {}).get('url') or self.form['url'])
+
     queue_held = 0   # of the queue the last poll found busy: the videos, or the pictures alone, a paused queue holds back
     queue_pictures = False   # it is busy with pictures alone
 
@@ -3830,6 +3913,7 @@ class Session:
             from .launcher_bridge import take_request
             from .launcher_bridge import take_settings
             for setting in take_settings(self.bridge):
+                self.acted()            # chosen on the page: the window shows it in this same round
                 if setting['action'] == 'version':
                     self.change_version(setting.get('direction'))
                 elif setting['action'] == 'auto_update':
@@ -4067,7 +4151,8 @@ class Session:
             return ''
         from . import update_rollback
         try:
-            return update_rollback.skipped(self.updater.root)
+            root = self.updater.root
+            return self.seen(('version left', str(root)), lambda: update_rollback.skipped(root))
         except (TypeError, ValueError):
             return ''  # No launcher home to read (a session without one)
 
@@ -4226,7 +4311,7 @@ class Session:
         hand, so the setting does nothing there."""
         from .launcher_settings import auto_update_setting
         from .launcher_update import manual_install
-        value = auto_update_setting()
+        value = self.seen('updates by themselves', auto_update_setting)
         value['available'] = bool(self.updater) and not manual_install(self.updater.current, self.updater)
         value.update(self.updates_stopped_here())
         return value
@@ -4236,13 +4321,14 @@ class Session:
         once the person updates}."""
         from .launcher_settings import auto_update_setting
         was = self._updates_stopped()
-        stopped = was is not None and not auto_update_setting()['on']
+        stopped = was is not None and not self.seen('updates by themselves', auto_update_setting)['on']
         return dict(stopped=stopped, resumes=stopped and was['on'])
 
     def _updates_stopped(self):
         from . import update_rollback
         try:
-            return update_rollback.updates_stopped(self.updater.root, self.updater.current)
+            root, current = self.updater.root, self.updater.current
+            return self.seen(('updates stopped', str(root), json.dumps(current, sort_keys=True, default=str)), lambda: update_rollback.updates_stopped(root, current))
         except (AttributeError, TypeError, ValueError):
             return None     # no launcher home to read (a session without one)
 
@@ -4260,6 +4346,7 @@ class Session:
         from .launcher_settings import model_directory_store
         try:
             model_directory_store().save_auto_update(on if type(on) is bool else None, asked if type(asked) is bool else None)
+            self.acted()
         except (OSError, RuntimeError, ValueError):
             pass
 
@@ -4645,8 +4732,10 @@ class Session:
                     current=media_view(self.release_media, view.get('current_release'), fetch=self.release_media_wanted))
 
     def _write_bridge_status(self, force=False):
-        if not self.bridge:
-            return
+        if self.bridge:
+            self.one_look(lambda: self._tell_page(force))       # shown there as it is here
+
+    def _tell_page(self, force):
         view = self.update_view()
         from .release_notes import public_details
         candidate = view.get('candidate') or {}
@@ -5533,6 +5622,9 @@ class Session:
                     incomplete=[word(key) for key in found['incomplete']])
 
     def snapshot(self):
+        return self.one_look(self._snapshot)
+
+    def _snapshot(self):
         from .failure_details import REPAIR_KINDS, WRONG_FILE, launcher_failure, redacted_launcher_error, display_launcher_error, model_mismatch_package
         from .launcher_copy import display, log_name, progress_view, source_name
         language = self.ui_language()     # engine progress text in any language with a file
@@ -5589,8 +5681,8 @@ class Session:
         # The offline import reports through self.error; what the idle installer last reported stays off its page.
         self._end_skip_when_check_ends()
         raw_error = self._raw_error(installer=not self.offline_page())
-        error = redacted_launcher_error(raw_error,
-                                        [(self.token, '<REDACTED>')] if self.token else [])
+        hidden = [(self.token, '<REDACTED>')] if self.token else []
+        error = self.seen(('error', raw_error, self.token), lambda: redacted_launcher_error(raw_error, hidden))
         by_id = {r['id']: r for r in self.model_groups}
         # The page that opens at once on a first start is open before its engine and models are there: nothing is ready yet.
         ready = bool((row.get('selection', {}).get('ready') or row.get('status') == 'open')
@@ -5691,7 +5783,8 @@ class Session:
         prompt_model = self.prompt_model_view()
         try:
             from .download_settings import observed_speed
-            speed = observed_speed(self.engine_root()) or 0
+            root = self.engine_root()
+            speed = self.seen(('speed', str(root)), lambda: observed_speed(root)) or 0
         except Exception:
             speed = 0
         h3 = self.image_pack_view('h3-image', kept=True)
@@ -5741,7 +5834,8 @@ class Session:
         remaining = (left / rate if current.get('activity') == 'download' and current.get('unit') == 'bytes'
                      and number(rate) and rate > 0 and number(left) and left > 0 else None)
         try:
-            preferences = download_preferences(self.engine_root() / 'download-settings.json')
+            file = self.engine_root() / 'download-settings.json'
+            preferences = self.seen(('download settings', str(file)), lambda: download_preferences(file))
         except (OSError, ValueError):
             preferences = dict(source='auto', proxy_mode='auto')
         source = preferences['source']
@@ -5988,7 +6082,8 @@ class Session:
             # keep publishing changed snapshots after a launch has failed.
             elapsed=duration(time.monotonic()-self.started) if self.started and busy else '', summary=' · '.join(estimate),
             failure=failure, switch_failed=self.switch_failed(), card_unfit=self.card_unfit(failure, str(raw_error or '')), card_fits=self._card == 'fits', report_opened=self.report_opened[0] if self.report_cooling(self.report_opened[0]) else '',
-            source=source, source_name=self.both(lambda zh: source_name(source, zh)), proxy_mode=preferences['proxy_mode'], proxy_address=self.proxy_address(),
+            source=source, source_name=self.both(lambda zh: source_name(source, zh)), proxy_mode=preferences['proxy_mode'], proxy_address=self.seen('proxy', self.proxy_address),
+            speed_limit='%s' % preferences.get('speed_limit', ''), connections='%s' % preferences.get('connections', ''),
             mirror_address=mirror, mirror_said=download_mirror.last(self.engine_root()) if mirror else '',
             probe=probe, speeds=speeds, token_set=bool(self.token),
             log=self.t(*ACTION_COPY['first_use_log']) if first_use else self.tail.text,

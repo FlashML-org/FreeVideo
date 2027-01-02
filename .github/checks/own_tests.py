@@ -78,6 +78,9 @@ CASES = ('test_environment_aside.Aside.test_on_windows_with_a_python_of_the_envi
 # Folders that a test file has to have made as junctions, by their names: cases inside one test do not show in what unittest prints.
 JUNCTIONS = {'tests.test_model_shelf': {'h3-base', 'vae'}}
 
+# These two take two thirds of the time: they have a machine of their own (the cases limited-slow and long-slow).
+SLOW = ('tests.test_unreadable_local_files', 'tests.test_beside_download_cut')
+
 
 def has(source, name, words=''):
     path = source / 'freevideo_engine' / name
@@ -117,6 +120,12 @@ def main():
         bad.append('%d test files were expected, here are %d' % (wanted, len(modules)))
     # One that is not there cannot be loaded, which is red.
     modules += ['tests.' + name for name, file, words in ALSO if has(source, file, words)] + ['tests.' + name for name in CASES]
+    gone = [name for name in SLOW if name not in modules]
+    if gone:
+        bad.append('not here any more: ' + ', '.join(gone))
+    slow = os.environ.get('CASE', '').endswith('-slow')
+    modules = [name for name in modules if (name in SLOW) == slow]
+    print('%d files here, the other%s elsewhere' % (len(modules), 's' if slow else ' %d' % len(SLOW)), flush=True)
     for name in modules:
         with junctions() as made:
             result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName(name))
