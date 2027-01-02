@@ -22,6 +22,7 @@ from pathlib import Path
 import secrets
 import sys
 from types import SimpleNamespace
+import weakref
 
 from aiohttp import web, WSMsgType
 from aiohttp.abc import AbstractAccessLogger
@@ -109,6 +110,7 @@ class PageHost:
         self.app['page_host'] = self
         self.app['any_site'] = []
         self.sockets = {}
+        self.local_pages = weakref.WeakSet()    # the sockets of pages opened on this computer, not through the access proxy
         self.client_id = None
         self.loop = None
         self.app.on_startup.append(self._started)
@@ -165,6 +167,9 @@ class PageHost:
             ws = web.WebSocketResponse(heartbeat=30)
             await ws.prepare(request)
             self.sockets[sid] = ws
+            from . import private_routes
+            if private_routes.here(request):
+                self.local_pages.add(ws)
             self.client_id = sid
             try:
                 await ws.send_json(dict(type='status', data=dict(status=dict(exec_info=dict(queue_remaining=0)), sid=sid)))
@@ -174,6 +179,7 @@ class PageHost:
                     elif message.type == WSMsgType.ERROR:
                         break
             finally:
+                self.local_pages.discard(ws)
                 if self.sockets.get(sid) is ws:
                     del self.sockets[sid]
             return ws
@@ -204,6 +210,17 @@ class PageHost:
             self.loop.create_task(self.send(event, data, sid))
         else:
             asyncio.run_coroutine_threadsafe(self.send(event, data, sid), self.loop)
+
+    def tell_local(self, event):
+        """The bare word `event` to the pages of this computer, from any thread; no other device learns of it."""
+        async def tell():
+            for ws in list(self.local_pages):
+                try:
+                    await ws.send_str(json.dumps(dict(type=event, data={})))
+                except (ConnectionError, RuntimeError):
+                    pass
+        if self.loop is not None and not self.loop.is_closed():
+            asyncio.run_coroutine_threadsafe(tell(), self.loop)
 
     def send_progress_text(self, text, node_id, sid=None):
         self.send_sync('progress_text', dict(node=node_id, text=text), sid)

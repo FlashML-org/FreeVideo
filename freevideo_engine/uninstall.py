@@ -44,7 +44,7 @@ ENGINE = {
               'video-warm.json', 'video-warm-fast.log', 'video-warm-fast-request.json', 'video-warm-fast-result.json'),
     SETTINGS: ('user-data', 'canvas', 'skills', 'plugins', 'accel.json', 'accel.json.kept', 'added-loras.json', 'lora-triggers.json', 'encoder-paths.yaml', 'download-settings.json', 'optimization.json',
                'resource-settings.json', 'output-settings.json', 'preview-settings.json', 'prompt-english.json', 'awake-settings.json', 'image-model.json', 'video-model.json', 'comfy-launcher.json', 'comfy-launcher.previous.json'),
-    WORKS: ('chains', 'continuations', 'library-tags.json'),
+    WORKS: ('chains', 'continuations', 'library-tags.json', 'private'),       # `private`: the private folder, sealed (private_folder)
     BOTH: ('private-store',),
 }
 # Written beside another file and given its name at the end (monitoring.save), a lock, or what SQLite keeps beside a database.

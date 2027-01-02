@@ -232,6 +232,11 @@ def add(routes, tasks, *, allowed, write_allowed, feed=None):
                 if message.type == web.WSMsgType.TEXT and message.data == 'ping':
                     await socket.send_str('{"type":"pong"}')
         reader = asyncio.ensure_future(drain())
+        # The pages of this computer hear of the private folder on this line (page_service.tell_local).
+        from .. import private_routes
+        near = getattr(request.app.get('page_host'), 'local_pages', None)
+        if near is not None and private_routes.here(request):
+            near.add(socket)
         try:
             with feed.subscribe() as waiter:
                 # A line that closed is noticed at once, not at the next reading: FreeVideo waits for it when it ends.
@@ -252,6 +257,8 @@ def add(routes, tasks, *, allowed, write_allowed, feed=None):
         except Exception:  # noqa: BLE001 - the page reconnects and reads the queue again
             logging.getLogger(__name__).warning('The queue socket failed', exc_info=True)
         finally:
+            if near is not None:
+                near.discard(socket)
             reader.cancel()
             await socket.close()
         return socket

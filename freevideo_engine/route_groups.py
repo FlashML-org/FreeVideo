@@ -35,6 +35,7 @@ GROUPS = (
     ('model_routes', False),  # one table, one queue and one set of actions for every model
     ('env_clean', False),  # the health check: what on this computer slows generation now
     ('speed_routes', False),  # the Generation speed page: a run against the earlier ones of its kind
+    ('private_routes', False),  # the private folder; does nothing unless switched on
     ('keep_awake', False),  # the computer does not sleep by itself while there is work
     ('idle_release', False),  # loaded models go after the idle time the person chose; asks keep_awake what is work
     ('comfy_metadata', True),  # earlier videos given their workflow (the Studio's offer)
@@ -64,7 +65,8 @@ OPTIONAL = {'comfy_chain': 'Chain routes', 'image_gen.service': 'Image generatio
             'canvas_routes': 'Canvas routes', 'canvas_proposals_routes': 'Canvas assistant routes', 'canvas_objects': 'Canvas runs',
             'canvas_bridge': 'Canvas bridge routes', 'canvas_script_routes': 'Script routes', 'canvas_legacy': 'Old-user canvas routes', 'app_serve': 'App page routes', 'model_routes': 'Model table routes',
             'env_clean': 'Health check routes', 'keep_awake': 'Keeping the computer awake', 'idle_release': 'Letting idle models go',
-            'speed_routes': 'Generation speed routes', 'skill_store': 'Writing style routes'}
+            'speed_routes': 'Generation speed routes', 'skill_store': 'Writing style routes',
+            'private_routes': 'Private folder routes'}
 
 
 def register(package):
