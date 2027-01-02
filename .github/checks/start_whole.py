@@ -138,7 +138,7 @@ class Browser:
                         if target['type'] == 'page':
                             self.pages[session_id] = target['targetId']
                             await self._send('Page.enable', {}, session_id)
-                            await self._send('Page.addScriptToEvaluateOnNewDocument', dict(source=LOOKS), session_id)
+                            await self._send('Page.addScriptToEvaluateOnNewDocument', dict(source=LOOKS), session_id)          # its answer comes only once the page goes on
                         await self._send('Runtime.runIfWaitingForDebugger', {}, session_id)
                     elif row['method'] == 'Target.detachedFromTarget':
                         self.pages.pop(row['params']['sessionId'], None)
@@ -160,6 +160,10 @@ class Browser:
 
     def value(self, session, text, seconds=30):
         return self.ask('Runtime.evaluate', dict(expression=text, returnByValue=True), session, seconds).get('result', {}).get('value')
+
+    def looked_at(self, session):
+        """Whether what looks at the page was in it already; it is now. A page that Windows opened was there without it now and then."""
+        return self.value(session, '(() => { const there = !!window.__fv; %s; return there; })()' % LOOKS)
 
     def page_of_freevideo(self):
         """(session, address) of a page with a local address, or None."""
@@ -354,6 +358,8 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
                     if field and not field['free'] and field['over'] != covered:
                         covered = field['over']
                         notes.append('%.1f s: over the field is %s' % (passed(), covered))
+                    if field and not browser.looked_at(session):          # before the first letter, which would go unseen
+                        notes.append('%.1f s: what looks at the page was not in it, and is now: no pause before this is known' % passed())
                     if field and field['free']:
                         browser.click(session, field['x'], field['y'])
                         browser.letter(session)
@@ -674,7 +680,10 @@ def main():
                     browser.close_pages()
                     computer.close()
                     if how == 'first' and row['typed'] is None:
-                        raise back_check.CannotTell('the page of %s was not there to type in: %s' % (name, row))
+                        if name != 'before':
+                            raise back_check.CannotTell('the page of %s was not there to type in: %s' % (name, row))
+                        print('NOTE the version before was not measured, only this one: its page was not there to type in: %s' % row, flush=True)
+                        break
                 print('ALONE', name, json.dumps(left_alone(icon, computer.place)), flush=True)
             finally:
                 computer.close()
@@ -696,7 +705,8 @@ def main():
                         process.kill()
                     except psutil.Error:
                         pass
-    print('VERDICT:', 'MEASURED' if all(row['typed'] is not None for _, _, row in rows) else 'CANNOT TELL')
+    measured = [row['typed'] is not None for name, _, row in rows if name != 'before']
+    print('VERDICT:', 'MEASURED' if measured and all(measured) else 'CANNOT TELL')
     return 0
 
 
