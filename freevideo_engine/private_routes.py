@@ -138,8 +138,8 @@ def add(routes, folder, gate, watch, tell, available=None, moves=None):
     from . import private_vault as vaults
     from .private_folder import Refused
 
-    def answer(value, status=200):
-        return web.json_response(value, status=status, headers=HEADERS)
+    def answer(value, status=200, **more):
+        return web.json_response(value, status=status, headers=dict(HEADERS, **more))
 
     def lock():
         gate.end()
@@ -297,7 +297,8 @@ def add(routes, folder, gate, watch, tell, available=None, moves=None):
         rows = []
         for each in dict.fromkeys(wanted):      # one after the other: each is read twice, and the disk is one
             rows.append(await asyncio.to_thread(moves.bring_in, each, body.get('anyway') is True))
-        return answer(dict(works=rows))
+        # The pictures the browser kept of them while they were ordinary works. Nothing but its cache: drafts and sign-in stay.
+        return answer(dict(works=rows), **({'Clear-Site-Data': '"cache"'} if any(row['ok'] for row in rows) else {}))
 
     @route('POST', '/works/{id:[0-9a-f]{32}}/out', unlocked=True)
     async def take_out(request, body):

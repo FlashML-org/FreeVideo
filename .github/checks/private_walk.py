@@ -157,6 +157,22 @@ def walk(top):
         say('both are moved out to where they were', out == dict(film=identity, picture=drawn), '' if out == dict(film=identity, picture=drawn) else out)
         say('byte for byte', same(folder / 'video.mp4', film) and same(images / name, picture))
         say('with their words', (folder / 'prompt.txt').read_text(encoding='utf-8') == words and json.loads((images / 'image-records.json').read_text(encoding='utf-8'))[name]['prompt'] == words)
+        # Another program shows them while they are moved in: in whole, or left whole; never half of each.
+        with open(folder / 'video.mp4', 'rb') as one, open(images / name, 'rb') as two:
+            one.read(1000), two.read(1000)
+            said = service.ask('POST', '/in', dict(works=[identity, drawn]))[1].get('works', [])
+            inside = {work['kind'] for work in service.ask('GET', '/works')[1]['works']}
+            for row, kind, path, data in zip(said, ('film', 'picture'), (folder / 'video.mp4', images / name), (film, picture)):
+                whole = row.get('ok') is True and not row.get('code') and kind in inside and not path.exists()
+                left = row.get('ok') is False and kind not in inside and same(path, data)
+                say('a %s open elsewhere is moved whole or left whole' % kind, len(said) == 2 and (whole or left), 'moved' if whole else 'left: %s' % row.get('code') if left else row)
+        again = [each for each, row in zip((identity, drawn), said) if not row.get('ok')]
+        if again:
+            said = service.ask('POST', '/in', dict(works=again))[1]['works']
+            say('closed there, they are moved', all(row.get('ok') and not row.get('code') for row in said), said)
+        say('nothing of either is left in any file then', not (left := found()), left)
+        out = {work['kind']: service.ask('POST', '/works/%s/out' % work['id'])[1].get('work') for work in service.ask('GET', '/works')[1]['works']}
+        say('and they come out again byte for byte', same(folder / 'video.mp4', film) and same(images / name, picture), '' if len(out) == 2 else out)
         say('the folder is given up', service.ask('POST', '/remove')[0] == 200 and service.ask('GET', '/status')[1].get('made') is False)
     finally:
         service.ended()

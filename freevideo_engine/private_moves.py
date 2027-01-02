@@ -50,6 +50,28 @@ def _canvases(path, run):
                                              'WHERE m.deleted_at IS NULL AND instr(c.document, ?) ORDER BY c.updated_at DESC', (run,))]
 
 
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for each in value.values() if isinstance(value, dict) else value:
+            yield from _strings(each)
+
+
+def _still_written(path, said):
+    """Those of `said` (texts as they are written inside a document) that a canvas still has."""
+    from .canvas_store import CanvasStore
+    left = set(said)
+    if path is None or not Path(path).is_file():
+        return set()
+    with contextlib.closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=10)) as db:
+        there = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table, _, words in CanvasStore._WORDS:
+            for row in db.execute(f"SELECT {', '.join(words)} FROM {table}") if table in there else ():
+                left = {text for text in left if not any(text in document for document in row if isinstance(document, str))}
+    return set(said) - left
+
+
 def _digest(stream):
     whole = hashlib.sha256()
     while data := stream.read(1 << 20):
@@ -201,7 +223,11 @@ class Moves:
             sources[FILE + each.name] = (lambda each=each: open(each, 'rb'), 'application/octet-stream')
         for relative, place in material.items():
             sources[FILE + MATERIAL + relative] = (lambda place=place: open(place, 'rb'), 'application/octet-stream')
-        uploads = self._state(material.values())
+        uploads, words = self._state(material.values()), [work['prompt'] or '']
+        for each in files:
+            if each.suffix == '.json' and each.stat().st_size <= MOST_WORDS:
+                with contextlib.suppress(OSError, ValueError, RecursionError):
+                    words.extend(_strings(json.loads(each.read_text(encoding='utf-8'))))
 
         def remove():
             if self._state([path, *files]) != before or self._state(material.values()) != uploads:
@@ -212,6 +238,7 @@ class Moves:
         made = self.folder.move_in('film', work['prompt'] or '', sources, remove, favourite=work['favorite'], was=identity,
                                    name=library.prompt_title(output, identity) or '', width=geometry.get('width'), height=geometry.get('height'),
                                    seconds=geometry.get('seconds'), made_at=path_time(before))
+        self._forget_english(words)
         self.folder.changed()
         if left:        # what still stands of the film names them itself: after it (remove_left)
             with self._material_turn:
@@ -219,6 +246,14 @@ class Moves:
         used = not left and self._remove_material(tokens)
         return dict(id=identity, ok=True, work=made, **(dict(code='original_left') if left else {}), **(dict(media_left=True) if used else {}),
                     **(dict(media_yours=True) if outside else {}))
+
+    def _forget_english(self, words):
+        """The English kept for what was written for a work that went (prompt_english), where no canvas has the words any more."""
+        from . import prompt_english
+        try:
+            prompt_english.memory().forget([json.dumps(text, ensure_ascii=False)[1:-1] for text in words if text], lambda said: _still_written(self.canvases(), said))
+        except Exception as error:
+            logging.warning('[FreeVideo] The English kept for a work that was moved stays: %s', type(error).__name__)
 
     def _named(self, files):
         """The uploads the film was made from: their tokens, {place in the input folder: path}, and whether it was made from other
@@ -241,15 +276,8 @@ class Moves:
     def _names_others(text, input_root):
         from . import private_store
         base = os.path.realpath(input_root)
-
-        def strings(value):
-            if isinstance(value, str):
-                yield value
-            elif isinstance(value, (dict, list)):
-                for each in value.values() if isinstance(value, dict) else value:
-                    yield from strings(each)
         try:
-            named = {re.sub(r' \[input\]$', '', each) for each in strings(json.loads(text)) if 0 < len(each) <= 1000 and '\0' not in each}
+            named = {re.sub(r' \[input\]$', '', each) for each in _strings(json.loads(text)) if 0 < len(each) <= 1000 and '\0' not in each}
         except (ValueError, RecursionError):
             return False
         for each in named:
@@ -339,6 +367,7 @@ class Moves:
             self._forget_picture(identity)
         made = self.folder.move_in('picture', record.get('prompt') or '', sources, remove, was=identity, width=size[0], height=size[1],
                                    made_at=path_time(before))
+        self._forget_english([record.get('prompt')])
         self.folder.changed()
         left = any(os.path.lexists(io_path(place)) for place in material.values())
         return dict(id=identity, ok=True, work=made, **(dict(code='original_left') if identity in self._pictures else {}), **(dict(media_left=True) if left else {}))

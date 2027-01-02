@@ -35,7 +35,7 @@ GROUPS = (
     ('model_routes', False),  # one table, one queue and one set of actions for every model
     ('env_clean', False),  # the health check: what on this computer slows generation now
     ('speed_routes', False),  # the Generation speed page: a run against the earlier ones of its kind
-    ('private_routes', False),  # the private folder; does nothing unless switched on
+    ('private_routes', False),  # the private folder
     ('keep_awake', False),  # the computer does not sleep by itself while there is work
     ('idle_release', False),  # loaded models go after the idle time the person chose; asks keep_awake what is work
     ('comfy_metadata', True),  # earlier videos given their workflow (the Studio's offer)
