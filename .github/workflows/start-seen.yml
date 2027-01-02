@@ -241,7 +241,7 @@ jobs:
           '@ | Set-Content "$env:RUNNER_TEMP/fetch.py" -Encoding utf8NoBOM
           python -B "$env:RUNNER_TEMP/fetch.py" $env:PACKAGE $env:PACKAGE_BYTES $env:PACKAGE_SHA256 "$env:RUNNER_TEMP/environment.zip"
           if ($LASTEXITCODE) { throw 'the published environment was not downloaded as it was published' }
-      - name: Each is opened five times, and watched for a minute
+      - name: Each is opened six times, and watched for a minute
         shell: pwsh
         env:
           TURN: ${{ matrix.turn }}

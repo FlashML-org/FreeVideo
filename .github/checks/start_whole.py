@@ -12,7 +12,9 @@ minute every wait above 0.3 s: of the page (`frame`), of a letter typed (`letter
 worked or read from the drive meanwhile.
 
 FreeVideo reads the file its first video needs ahead, once it was started. So each is opened twice more with a file of 9 GB in that one's place, first
-after Windows let go of it: `model forgotten` and `model again`. READ AHEAD is what FreeVideo itself wrote down of it.
+after Windows let go of it: `model forgotten` and `model again`, and a third time with nobody touching the page in that minute: `model untouched`.
+READ AHEAD is what FreeVideo itself wrote down of it. A version that reads only once the card is loaded is asked to here, as there is no card, and is
+told every two seconds that somebody types, as its own page tells it.
 
 What stands in: the graphics card is one that is said to be there, and that file holds nothing. So loading onto a card is not in any number here: no
 waits in these numbers do not say that there are none on a computer with a card.
@@ -218,6 +220,16 @@ class Work:
         self.thread.join(10)
 
 
+def asked(address, name, value):
+    """The page service's answer to what its page would send, or None where this version does not know it."""
+    request = urllib.request.Request('/'.join(address.split('/')[:3]) + '/api/freevideo/video/' + name, json.dumps(value).encode(), {'Content-Type': 'application/json'})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as reply:
+            return json.loads(reply.read() or b'null') or {}
+    except (OSError, ValueError):
+        return None
+
+
 class Service:
     """Whether the page service answers at once: its page is asked for four times a second."""
 
@@ -244,7 +256,7 @@ class Service:
         self.thread.join(70)
 
 
-def followed(browser, click, seen, watch=WATCH, until=UNTIL):
+def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touched=True):
     """One opening. `seen()` gives the names of what is on the screen now: 'window', 'own', 'page'."""
     work = Work()
     try:
@@ -286,12 +298,19 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL):
             if session:
                 notes.append('the page says: %s' % (browser.value(session, "document.body ? document.body.innerText.slice(0, 300) : ''"),))
             return row
-        service, waits, end = Service(address), [], time.monotonic() + watch
+        said = asked(address, 'in-use', {})
+        if model and said is not None:
+            row['asked_to_read'] = asked(address, 'warm', dict(level='light'))
+        service, waits, end, told_at = Service(address), [], time.monotonic() + watch, time.monotonic()
         while time.monotonic() < end:
-            at = time.time()
-            seconds = browser.letter(session)
-            if seconds > WAIT:
-                waits.append(('letter', at, seconds, None))
+            if touched:
+                at = time.time()
+                seconds = browser.letter(session)
+                if seconds > WAIT:
+                    waits.append(('letter', at, seconds, None))
+                if said is not None and time.monotonic() - told_at > 2:
+                    told_at = time.monotonic()
+                    threading.Thread(target=asked, args=(address, 'in-use', {}), daemon=True).start()
             time.sleep(.4)
         service.close()
         state = browser.value(session, 'window.__fv')
@@ -417,7 +436,7 @@ def main():
                 target, kept = front, home / 'opened' / program.parent.name[:16] / 'files.txt'
             icon = computer.icon(str(target))
             try:
-                for how in ('first', 'files forgotten', 'again', 'model forgotten', 'model again'):
+                for how in ('first', 'files forgotten', 'again', 'model forgotten', 'model again', 'model untouched'):
                     if how == 'model forgotten':
                         ahead.parent.mkdir(parents=True, exist_ok=True)
                         part, began = os.urandom(2**22), time.monotonic()
@@ -427,9 +446,9 @@ def main():
                             file.flush()
                             os.fsync(file.fileno())
                         print('NOTE a file of %d GB was written in %.0f s' % (MODEL // 2**30, time.monotonic() - began), flush=True)
-                    if how.endswith('forgotten'):
+                    if how.endswith(('forgotten', 'untouched')):
                         print('NOTE Windows let go of its files:', forget_files(), flush=True)
-                    row = followed(browser, icon, seen, watch=20 if how == 'first' else WATCH)
+                    row = followed(browser, icon, seen, watch=20 if how == 'first' else WATCH, model=how.startswith('model'), touched=how != 'model untouched')
                     rows.append((name, how, row))
                     told(name, how, row)
                     picture(work, '%s-%s' % (name, how.replace(' ', '-')))
