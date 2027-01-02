@@ -23,25 +23,8 @@ EMPTY = 'The selection is empty.'
 SHAPE_KINDS = ('rect', 'point')
 
 
-def parse(value):
-    """The request's region as a checked dict: clip (absolute path), frame, remove, shapes."""
-    if isinstance(value, (str, bytes)):
-        try:
-            value = json.loads(value)
-        except ValueError as error:
-            raise ValueError('The selection could not be read') from error
-    if not isinstance(value, dict):
-        raise ValueError('The selection could not be read')
-    clip = value.get('clip')
-    if not isinstance(clip, str) or not clip or not Path(clip).is_absolute():
-        raise ValueError('The part to redraw must be given by its absolute path')
-    frame = value.get('frame', 0)
-    if type(frame) is not int or frame < 0:
-        raise ValueError('The selection frame must be a whole number')
-    remove = value.get('remove', False)
-    if not isinstance(remove, bool):
-        raise ValueError('remove must be true or false')
-    shapes = value.get('shapes')
+def shapes_of(shapes):
+    """The rectangles and points of a selection, checked: places as shares of the picture, a rectangle clipped to it."""
     if not isinstance(shapes, list) or not shapes:
         raise ValueError(EMPTY)
     checked = []
@@ -65,10 +48,41 @@ def parse(value):
         checked.append(row)
     if all(row['subtract'] for row in checked):
         raise ValueError(EMPTY)
+    return checked
+
+
+def parse(value):
+    """The request's region as a checked dict: clip (absolute path), frame, remove, shapes."""
+    if isinstance(value, (str, bytes)):
+        try:
+            value = json.loads(value)
+        except ValueError as error:
+            raise ValueError('The selection could not be read') from error
+    if not isinstance(value, dict):
+        raise ValueError('The selection could not be read')
+    clip = value.get('clip')
+    if not isinstance(clip, str) or not clip or not Path(clip).is_absolute():
+        raise ValueError('The part to redraw must be given by its absolute path')
+    if 'state' in value:
+        # The area and what is in it at the start come as a file somebody prepared (video_state).
+        from .video_state import region
+        return region(value)
+    frame = value.get('frame', 0)
+    if type(frame) is not int or frame < 0:
+        raise ValueError('The selection frame must be a whole number')
+    remove = value.get('remove', False)
+    if not isinstance(remove, bool):
+        raise ValueError('remove must be true or false')
+    checked = shapes_of(value.get('shapes'))
     # How far a removal starts from the filled-in picture (0 = drawn from noise); the edit view does not send it.
     start = value.get('start', REMOVE_START)
     if not isinstance(start, (int, float)) or isinstance(start, bool) or not 0 <= start < 1:
         raise ValueError('start must be at least 0 and below 1')
+    return dict(clip=clip, frame=frame, remove=remove, shapes=checked, start=float(start), **span_of(value))
+
+
+def span_of(value):
+    """Which frames of the video the part shows, and where its sound begins, as far as the request says so."""
     span = {}
     if value.get('sound') is not None:
         if type(value['sound']) is not int or value['sound'] < 0:
@@ -79,7 +93,7 @@ def parse(value):
         if type(first) is not int or first < 0 or type(count) is not int or count < 1:
             raise ValueError('The frames to redraw must be whole numbers')
         span.update(first=first, count=count)
-    return dict(clip=clip, frame=frame, remove=remove, shapes=checked, start=float(start), **span)
+    return span
 
 
 def kept_from(first):

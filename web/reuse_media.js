@@ -53,7 +53,12 @@ export function filledReceipt(names, t) {
         ? t('Filled in; a file no longer exists: "{media}"', '已填入；1 个素材已不存在：“{media}”', {media})
         : t('Filled in; {total} files no longer exist, such as "{media}"', '已填入；{total} 个素材已不存在，例如“{media}”',
             {media, total: names.length});
-    const text = say(names[0]), shape = say(MARK), at = shape.indexOf(MARK);
+    return namedReceipt(say, names[0]);
+}
+
+/** The same for any sentence that quotes a name: `say(name)` gives the sentence with it. */
+export function namedReceipt(say, name) {
+    const text = say(name), shape = say(MARK), at = shape.indexOf(MARK);
     if (at < 0 || shape.indexOf(MARK, at + 1) >= 0) return {text, quoted: null};
     const before = shape.slice(0, at), after = shape.slice(at + 1);
     const open = before.match(OPENING)?.[0] ?? '', close = after.match(CLOSING)?.[0] ?? '';

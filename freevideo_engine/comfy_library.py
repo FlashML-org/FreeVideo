@@ -441,7 +441,7 @@ def _read_entry(root, path, relative, with_agent):
             summary['plugin_node'] = {key: node[key][:120] for key in ('plugin', 'node', 'source') if isinstance(node.get(key), str)}
         # A video made without a request of its own (the editor's merged export) can go to 4K but not up one step.
         summary['saved_request'] = (path.parent / 'comfy-request.json').is_file()
-        settings = run_settings(path.parent, root / 'FreeVideo')
+        settings = run_settings(path.parent, root / 'FreeVideo') or drawn_settings(report)
         if settings:
             summary['settings'] = settings
     except (OSError, ValueError, TypeError, AttributeError):
@@ -851,6 +851,17 @@ def prompt_text(output_directory, identity):
 
 _TITLE_LETTERS = 120
 _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+
+
+def edit_given(output_directory, identity):
+    """What the edit that made a saved video was asked with (plugin_node_queue._given), for the page that sets it up once
+    more: dict(type, inputs, again, answer, own), or None for a video that no edit made or whose edit kept nothing. `answer` is there where the
+    whole video was described, `own` true where the person wrote that."""
+    node = _report(_video(output_directory, identity)).get('plugin_node')
+    if not isinstance(node, dict) or not isinstance(node.get('given'), dict) or not all(isinstance(node.get(key), str) for key in ('plugin', 'node')):
+        return None
+    return dict(type='%s.%s' % (node['plugin'], node['node']), inputs=node['given'], again=node['again'] if type(node.get('again')) is int else 0,
+                **(dict(answer=node['answer'], own=node.get('own') is True) if isinstance(node.get('answer'), (dict, list)) else {}))
 
 
 def prompt_title(output_directory, identity):
@@ -1350,6 +1361,16 @@ def saved_media(output_directory, input_directory, identity):
         if found is None or not found.is_file():
             missing.append(index)
     return dict(rows=rows, missing=missing)
+
+
+def drawn_settings(report):
+    """run_settings of a video a plugin's node made with the video model: the seed and the steps of its last drawing. It was
+    drawn on another video, so it is not one to be asked for again by itself."""
+    said = report.get('settings') if isinstance(report.get('plugin_node'), dict) else None
+    if not isinstance(said, dict):
+        return {}
+    result = {key: said[key] for key, most in (('seed', 2 ** 64), ('steps', 1000)) if type(said.get(key)) is int and 0 <= said[key] < most}
+    return dict(result, of_another=True) if result else {}
 
 
 def run_settings(folder, root):
@@ -4011,7 +4032,7 @@ def register():
             return web.json_response(dict(error='not_found'), status=404, headers={'Cache-Control': 'no-store'})
         return web.json_response(value, headers={'Cache-Control': 'no-store'})
 
-    def words_of(output, files, identity, versions_too):
+    def words_of(output, files, identity, versions_too, edit_too=False):
         """What a saved video says of itself (the prompt route), its files looked at once for all of it."""
         with one_video():
             text = prompt_text(output, identity)
@@ -4034,6 +4055,8 @@ def register():
                     names['versions'] = versions(output, identity)
                 except (OSError, ValueError):
                     names['versions'] = {}
+            if edit_too:            # asked for the one work that is to be set up once more
+                names['edit'] = edit_given(output, identity)
         return text, seed, media, names
 
     @server.routes.get('/freevideo/library/prompt')
@@ -4041,7 +4064,7 @@ def register():
         try:
             text, seed, media, names = await asyncio.to_thread(
                 words_of, folder_paths.get_output_directory(), folder_paths.get_input_directory(), request.query.get('id'),
-                request.query.get('versions') == '1')
+                request.query.get('versions') == '1', request.query.get('edit') == '1')
         except (OSError, ValueError, UnicodeDecodeError):
             raise web.HTTPNotFound(text='Prompt unavailable') from None
         return web.json_response(dict(prompt=text, **({} if seed is None else {'seed': seed}), **({} if media is None else {'media': media}), **names),

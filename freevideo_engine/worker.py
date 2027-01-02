@@ -233,7 +233,8 @@ def generate(request, resident=None):
             if region_clip['pictures'].shape[0] != request['geometry']['frames']:
                 raise ValueError('The video does not match the requested length')
             from .image_gen.segment import point_tracker
-            region_masks = region_video.frame_masks(region, region_clip['pictures'].shape[0],
+            state = region.get('state')
+            region_masks = None if state is not None else region_video.frame_masks(region, region_clip['pictures'].shape[0],
                                                     (request['geometry']['width'], request['geometry']['height']),
                                                     pictures=region_clip['pictures'], tracker=point_tracker())
             region_kept = None
@@ -249,10 +250,15 @@ def generate(request, resident=None):
                                               keyframe_peak_gpu_bytes=made['peak_gpu_bytes'])
                 clips.append(region_video.prefill(region_clip['pictures'], region_masks, clean=clean))
             latents = redo_audio.encode(clips, base_path())
-            region_data, share = region_video.sampler_data(latents[0], region_masks, request['geometry']['width'],
-                                                           request['geometry']['height'],
-                                                           start=latents[1] if len(latents) > 1 else None,
-                                                           start_from=region['start'])
+            if state is not None:
+                from . import video_state
+                region_data = video_state.load(region, latents[0], request['conditioning'])
+                share = float(region_data['area'].mean())
+            else:
+                region_data, share = region_video.sampler_data(latents[0], region_masks, request['geometry']['width'],
+                                                               request['geometry']['height'],
+                                                               start=latents[1] if len(latents) > 1 else None,
+                                                               start_from=region['start'])
             metrics['region_edit'].update(frames=region_clip['frames'], source=region_clip['source'],
                                           redrawn_cells=round(share, 4), encode_seconds=time.perf_counter() - tick)
         if manifest.get('precision', 'bf16') not in ('fp8', 'int8', 'bf16'):
@@ -503,6 +509,8 @@ def generate(request, resident=None):
                     identity = step_identity(request, first_options)
                     if held is not None:
                         from .video_mask import data_identity
+                        if 'signal' in held:
+                            from .video_state import identity as data_identity
                         identity['held'] = data_identity(held)
                     return dict(step_state=StepState(step_path(artifacts), identity, engine.steps,
                                                     grouping=step_grouping(request, first_options)))
@@ -843,6 +851,8 @@ def generate(request, resident=None):
                     if region_data is not None:
                         latents, audio, sampled = engine.sample(request['conditioning'], request['seed'],
                                                                 **dict(single, video_mask=region_data))
+                        if region.get('state') is not None:
+                            video_state.keep(region, latents, region_data)
                     elif redo_latents is None:
                         latents, audio, sampled = engine.sample(request['conditioning'], request['seed'], **single)
                     else:
@@ -956,8 +966,12 @@ def generate(request, resident=None):
                     model_cache=resident, phase_callback=decode_phase, ram_budget_bytes=request.get('ram_budget_bytes'),
                     **decoder))
                 decode_phase('region_compose')
-                metrics['region_edit'].update(region_video.compose(drawn, region, region_clip, region_masks, request['output'],
-                                                                   kept=region_kept))
+                if region.get('state') is not None:
+                    metrics['region_edit'].update(video_state.put_back(drawn, region, region_clip,
+                                                                       video_state.area_of(region, region_data), request['output']))
+                else:
+                    metrics['region_edit'].update(region_video.compose(drawn, region, region_clip, region_masks, request['output'],
+                                                                       kept=region_kept))
             finally:
                 drawn.unlink(missing_ok=True)
         else:
@@ -1026,6 +1040,9 @@ def generate(request, resident=None):
         from .app_control import annotate
         annotate(error)
         metrics['error'] = repr(error)
+        if isinstance(request.get('region_edit'), dict) and request['region_edit'].get('state') is not None:
+            from .video_state import said
+            said(request['region_edit'], error)
         if getattr(error, 'report', None) and type(error).__name__ in ('InvalidPixels', 'DecoderFilesDamaged'):
             metrics['decode_invalid'] = error.report
         from .adaptive import classify_failure

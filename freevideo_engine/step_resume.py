@@ -144,6 +144,8 @@ class StepState:
             self._hook.remove()
             if self.hold is not None:
                 self.hold.take_noise(kwargs)
+                if self.resume.get('hold') is not None:
+                    self.hold.restore(self.resume['hold'])
             for name, key in (('hidden_states', 'video'), ('audio_hidden_states', 'audio')):
                 if key not in self._kinds():
                     continue
@@ -215,6 +217,8 @@ class StepState:
             if self.cache is not None:
                 from .step_cache import snapshot
                 extra['step_cache'] = snapshot(self.cache)
+            if hasattr(self.hold, 'saved'):
+                extra['hold'] = self.hold.saved()       # what a state somebody else made has become (video_state)
             video = self._rows['video'].detach().to('cpu', copy=True)
             if self.prefix is not None:
                 # As the next step starts: the step callback puts the known frames back after each update.

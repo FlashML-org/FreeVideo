@@ -20,6 +20,7 @@ plugin's failures in a row are counted across runs in its state file: after twic
 once more, then stop") it is stopped with repeated_errors.
 """
 import argparse
+import contextlib
 import json
 import ntpath
 import os
@@ -30,7 +31,7 @@ import traceback
 import types
 from pathlib import Path
 
-from . import plugin_host as host
+from . import plugin_ask, plugin_edit, plugin_host as host
 from .app_control import refused
 from .canvas_objects import INPUT_KINDS
 from .disk_space import ran_out
@@ -38,6 +39,7 @@ from .long_paths import plain
 from .plugin_environment import ends_first
 from .plugin_refuse import Refusal
 from .plugin_upright import eight_bits, open_media, upright
+from .plugin_video_pipe import NOT_THE_PLUGINS, Remote, VideoError, take, video_error
 
 
 def _result(out, value):
@@ -213,6 +215,7 @@ def _mask(path, picture, folder, port):
     return str(target)
 
 
+PROMPTS = 'prompts.json'      # beside the inputs of a node that borrows the video model: {file: the words it was made from}
 TURNING = .5     # the share of the bar for making the copies a node reads (plugin_upright), where one is made
 
 
@@ -257,6 +260,55 @@ def _as_given(kind, path, folder, port, index, turning=None):
         raise _Unfit('no_sound', port, index) from None
     except Exception as error:   # noqa: BLE001 - never the plugin's
         raise _Unfit.of(error, port, index) from None
+
+
+def _selected(port, values, ports, clip, folder, video=None):
+    """What was chosen on the video, as the node reads it (plugin_edit.selection). `video`: this process sees no graphics card, and the queue,
+    which has it, has the chosen thing followed."""
+    def tracker(pictures, prompts, keep):
+        if video is not None:
+            return video.follow(pictures, prompts, keep)
+        from .image_gen.segment import point_tracker
+        return point_tracker()(pictures, prompts, keep)
+    within = next((values.get(other['name']) for other in ports if other['type'] == 'range' and other['of'] == port['of']), None)
+    try:
+        found = plugin_edit.selection(port, values[port['name']], clip, folder, within=within, tracker=tracker)
+    except FileNotFoundError as error:
+        traceback.print_exception(error)      # into FreeVideo's log
+        raise _Unfit('plugin_model_missing', port['name'], None) from None      # what follows a chosen thing is not here
+    except VideoError as error:
+        traceback.print_exception(error)
+        raise _Unfit(NOT_THE_PLUGINS.get(error.code, 'host_failed'), port['name'], None) from None
+    except Exception as error:   # noqa: BLE001 - never the plugin's
+        raise _Unfit.of(error, port['name'], None) from None
+    if found is None and not port.get('optional'):
+        raise _Unfit('no_area', port['name'], None)
+    return found
+
+
+def _linked(path, clip, folder, port):
+    """A mask video of another node, as large as the video and with its frames (plugin_edit.linked)."""
+    try:
+        return plugin_edit.linked(path, clip, folder)
+    except plugin_edit.Unlike as error:
+        raise _Unfit(error.code, port, None, **error.more) from None
+    except Exception as error:   # noqa: BLE001 - never the plugin's
+        raise _Unfit.of(error, port, None) from None
+
+
+def _cut(path, value, folder, port):
+    try:
+        return plugin_edit.cut(path, value, folder)
+    except Exception as error:   # noqa: BLE001 - never the plugin's
+        raise _Unfit.of(error, port, None) from None
+
+
+def _same(node, given, outputs):
+    """An edit gives back what it was given, as large and as long: it takes the place of it."""
+    main = next(port['name'] for port in node['outputs'] if port.get('main'))
+    wrong = plugin_edit.changed(node['kind'], given[plugin_edit.edited(node['kind'], node['inputs'])], outputs[main])
+    if wrong:
+        raise WrongEnding('output %s: %s' % (main, wrong))
 
 
 def _stamp(path):
@@ -409,7 +461,10 @@ def _offline(out, plugin_id, manifest, folder, error):
     return _result(out, dict(error=dict(connection='packages_offline', space='no_space').get(error.lacks, 'plugin_failed')))
 
 
-def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()):
+def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=(), video=None, ask=None, answer=None, times=0, wrote=False, look=None):
+    """`ask`: only the node's question is made ({file: the words it was made from}; plugin_ask). `answer`: what the model said to it.
+    `times`: how often the person asked for another way. `wrote`: the description in the answer is the person's own.
+    `look`: what it made will be looked at ({file: the words it was made from}; plugin_look)."""
     out = Path(out)
     plugin_id = host.plugin_id(plugin_id)   # <owner>/<name>; a bare name from before ids had an owner as freevideo/<name>
     folder = host.folder_of(plugin_id)
@@ -430,12 +485,12 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
     try:
         loaded = host._import(manifest, folder)
     except Exception as error:   # noqa: BLE001
-        if prepare and not isinstance(error, ModuleNotFoundError):
+        if (prepare or ask is not None) and not isinstance(error, ModuleNotFoundError):
             return 0      # only a missing package is this step's business: imported without a card, the run itself judges
         if not again:      # first: a package the engine may have (cv2) can be one this plugin brings
             error = _packages(plugin_id, manifest, folder, error)
             if error is None:
-                return run(plugin_id, node_name, values, out, again=True, prepare=prepare, own=own)
+                return run(plugin_id, node_name, values, out, again=True, prepare=prepare, own=own, video=video, ask=ask, answer=answer, times=times, wrote=wrote, look=look)
             if getattr(error, 'network', False) or getattr(error, 'lacks', None):
                 return _offline(out, plugin_id, manifest, folder, error)
         traceback.print_exception(error)      # into FreeVideo's log (plugin_node_queue._tell)
@@ -449,6 +504,8 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
     if node is None:
         return _result(out, dict(error='not_found'))
     values = values if isinstance(values, dict) else {}
+    if ask is not None:
+        return plugin_ask.write(node, values, ask, out, own, times) if node.get('ask') else 0
     out.mkdir(parents=True, exist_ok=True)
     given, originals, hidden = {}, [], host.unseen(node['inputs'], values)
     videos = [values.get(port['name']) for port in node['inputs'] if port['type'] == 'video']
@@ -457,7 +514,12 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
         name, kind = port['name'], port['type']
         value = values.get(name, port.get('default'))
         try:
-            if kind not in host.MEDIA_TYPES:
+            if isinstance(value, dict) and plugin_edit.painted(port) or kind in host.PICKS:
+                given[name] = None      # below: it is chosen on a video that is made ready first
+            elif isinstance(value, dict) and name == plugin_edit.edited(node.get('kind'), node['inputs']):       # a part of a video in the edit view
+                originals.append(_media_in(value['part'], own))
+                given[name] = _cut(_as_given(kind, originals[-1], out / '.given' / name, name, None, turning), value, out / '.given' / name / 'part', name)
+            elif kind not in host.MEDIA_TYPES:
                 given[name] = host._value(port, value)
             elif kind == 'file' and value is None and name in hidden:      # not asked for with what is chosen
                 given[name] = None
@@ -477,14 +539,27 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
                 given[name] = None
             else:
                 originals.append(_media_in(value, own))
-                given[name] = _as_given(kind, originals[-1], out / '.given' / name, name, None, turning)
+                given[name] = _as_given('video' if plugin_edit.painted(port) else kind, originals[-1], out / '.given' / name, name, None, turning)
         except _Unfit as unfit:
             return _result(out, unfit.answer)
         except ValueError:
             return _result(out, dict(error='bad_value', port=name))
     for port in node['inputs']:      # after the loop: the picture a mask lies on may be named after it
         name = port['name']
-        if port['type'] == 'mask' and given.get(name) is not None and given.get(port['of']) is not None:
+        if port['type'] == 'range':
+            try:
+                given[name] = given[port['of']] and plugin_edit.span(port, values.get(name), given[port['of']])
+            except Exception as error:   # noqa: BLE001 - never the plugin's
+                return _result(out, _Unfit.of(error, port['of'], None).answer)
+        elif plugin_edit.painted(port):
+            try:
+                if isinstance(values.get(name), dict):
+                    given[name] = _selected(port, values, node['inputs'], given[port['of']], out / '.given' / name, video)
+                elif given.get(name) is not None and given.get(port['of']) is not None:
+                    given[name] = _linked(given[name], given[port['of']], out / '.given' / name / 'mask', name)
+            except _Unfit as unfit:
+                return _result(out, unfit.answer)
+        elif port['type'] == 'mask' and given.get(name) is not None and given.get(port['of']) is not None:
             try:
                 given[name] = _mask(given[name], given[port['of']], out / '.given' / name, name)
             except _Unfit as unfit:
@@ -494,6 +569,17 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
     try:
         function = node['run']
         context = types.SimpleNamespace(out=out, progress=_progress_writer(out, turning.done()), **host.says(loaded.api.interface))
+        if node.get('ask'):
+            context.answer = answer
+        if node.get('described'):
+            context.described = plugin_ask.written(answer, node['described']) if wrote else None
+        if node.get('again'):
+            context.again = times
+        if video is not None:
+            from .plugin_video import Video
+            known, names = getattr(video, 'prompts', None) or {}, [port['name'] for port in node['inputs'] if port['type'] == 'video' and isinstance(values.get(port['name']), str)]
+            prompts = {given[name]: known[values[name]] for name in names if values[name] in known and given.get(name)}     # by the copy it reads
+            context.video, context.on_card = Video(video, out, prompts), video.on_card
         result = function(given, context) if host.takes_context(function) else function(given)   # out: a Path
     except Exception as error:   # noqa: BLE001
         refused = error.answer() if isinstance(error, Refusal) and loaded.api.interface >= 2 else None
@@ -503,12 +589,16 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
         if not_fetched(error):
             traceback.print_exception(error)
             return _result(out, not_fetched(error))
+        asked = NOT_THE_PLUGINS.get(getattr(video_error(error), 'code', None))
+        if asked:
+            traceback.print_exception(error)
+            return _result(out, dict(error=asked))
         if isinstance(error, Refusal):
             error = RuntimeError('the node changed a file it was given' if refused is not None else 'context.refuse needs its sentence in English')
         elif not again:      # first: a package the engine may have (cv2) can be one this plugin brings
             error = _packages(plugin_id, manifest, folder, error)
             if error is None:
-                return run(plugin_id, node_name, values, out, again=True, own=own)
+                return run(plugin_id, node_name, values, out, again=True, own=own, video=video, answer=answer, times=times, wrote=wrote, look=look)
             if getattr(error, 'network', False) or getattr(error, 'lacks', None):
                 return _offline(out, plugin_id, manifest, folder, error)
         traceback.print_exception(error)      # into FreeVideo's log (plugin_node_queue._tell)
@@ -522,6 +612,8 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
         return _result(out, dict(error='plugin_failed'))
     try:
         outputs = _outputs(node, result, out, loaded.api.interface)
+        if node.get('kind'):
+            _same(node, given, outputs)
     except WrongEnding as error:
         print(error, file=sys.stderr)      # into FreeVideo's log, and to the assistant that tries it
         _count_failure(plugin_id, manifest['version'], error, folder)
@@ -530,6 +622,9 @@ def run(plugin_id, node_name, values, out, *, again=False, prepare=False, own=()
         _count_failure(plugin_id, manifest['version'], error, folder)
         return _result(out, dict(error='bad_value'))
     _count_success(plugin_id)
+    if look is not None and node.get('look'):
+        from . import plugin_look
+        plugin_look.write(node, values, given, outputs, out, look, answer, times)
     return _result(out, dict(outputs=outputs))
 
 
@@ -539,9 +634,12 @@ def main(argv=None):
     parser.add_argument('--node', required=True)
     parser.add_argument('--inputs')
     parser.add_argument('--prepare', action='store_true')
+    parser.add_argument('--ask', action='store_true')      # only the question of the node is made (plugin_ask)
     parser.add_argument('--out', required=True)
     parser.add_argument('--own', action='append', default=[])
+    parser.add_argument('--video', action='store_true')      # the node borrows the video model: its standard input and output are the way to it
     args = parser.parse_args(argv)
+    video = Remote(*take(), args.out) if args.video else None      # before a line of the plugin's
     ends_first()
     if args.prepare:
         return run(args.plugin, args.node, {}, args.out, prepare=True)
@@ -549,7 +647,16 @@ def main(argv=None):
         values = json.loads(Path(args.inputs).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return _result(Path(args.out), dict(error='bad_value'))
-    return run(args.plugin, args.node, values, args.out, own=args.own)
+    def beside(name):
+        with contextlib.suppress(OSError, ValueError):
+            return json.loads(Path(args.inputs).with_name(name).read_text(encoding='utf-8'))
+    more = beside(plugin_ask.REPLY) or {}
+    if args.ask:
+        return run(args.plugin, args.node, values, args.out, own=args.own, ask=beside(PROMPTS) or {}, times=more.get('again', 0))
+    if video is not None:
+        video.prompts = beside(PROMPTS)
+    return run(args.plugin, args.node, values, args.out, own=args.own, video=video, answer=plugin_ask.answers(more.get('answer'), plugin_ask.OWN), times=more.get('again', 0), wrote=more.get('own') is True,
+               look=(beside(PROMPTS) or {}) if more.get('look') is True else None)
 
 
 if __name__ == '__main__':

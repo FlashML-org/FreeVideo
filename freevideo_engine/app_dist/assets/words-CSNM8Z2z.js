@@ -1,1 +1,0 @@
-export{g as readNotes}from"./cardparts-Qx-w3mEY.js";

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import plugin_environment, plugin_guard, plugin_rules, plugin_skills, plugin_web_form, plugin_wording, plugin_workflows
+from . import plugin_environment, plugin_guard, plugin_rules, plugin_skills, plugin_video_kit, plugin_web_form, plugin_wording, plugin_workflows
 from .plugin_registry import FIRST_VERSION
 
 # What a plugin's page module is given as `fv` (kept equal to app/src/plugins/api.ts by tests/test_plugin_dev.py):
@@ -59,7 +59,7 @@ PAGE = {
     'plugin': 'fv.plugin: {id, name, version} of this plugin',
 }
 ENGINE = {
-    'node': "api.node(name, label=, inputs=[{name, type, ...}], outputs=[...], run=fn, gpu=False): a card type; run(values) -> {output name: value}; types: text, number (optional min, max, step: with min and max the page draws a slider), boolean, choice (options=[...], at most 50), image/video/audio/file (a media file's path; run in the queue); mask (a grey picture; interface 2); color ('#rrggbb', needs a default; interface 2); time (seconds, or None when left empty; interface 2). Interface 2 (\"api\": 2 in plugin.json, which `new` writes for a node; interface 1 ignores these keys) also has, on a media input, optional=True (None when empty) or many={'min': 1, 'max': 8} (a list in the person's order), on a mask input of='<picture input>', and on a text output as='card'; a setting may have main=True (up to 3 shown on the card), when={'<choice or switch>': value or values} (needs a default, but for a file or a time; hidden ones reach run as their default), group, on a number unit, and on one number ring={'x': 'cx', 'y': 'cy'}: a circle the person drags on the picture, the number its radius in percent of the shorter side (min and max within 0 to 100), cx and cy two numbers from 0 to 100, its middle in percent of the width and the height; one output may be main=True (the card shows it); node(example='examples/x.jpg') is the card's picture before a run; node(category='look') is where people find it, by what they want to do: content (the things in the picture change: taken away, moved, swapped, redrawn), look (they stay, their look, frame or speed changes), sound (music too), text (subtitles and words), export, guide (references and control) (without one, or with another word: with the others); node(hint={'en': ..., 'zh': ...}) is one line under its name in lists, at most 80 characters; with a second argument run(values, context) context.out is the folder media outputs go in, and the output value is the file's path in it (interface 2: image .png or .jpg, video .mp4, mask .png; an animated GIF or WebP is a file output with accept=['.gif', '.webp']). A label (the node's, a port's) is a string or {'en': ..., 'zh': ...} (en required: the page shows its own language, else en); a choice's options are strings or {'value': 'film', 'label': {'en': 'Film', 'zh': '胶片'}}; a file port needs accept=['.cube']; a text OUTPUT meant for the person (a note) may be {'en': ..., 'zh': ...} too, the page shows its own language. Media: there is no ffmpeg, use PyAV (copy a stream with add_stream_from_template to keep the sound). Models: declare them in plugin.json (model)",
+    'node': "api.node(name, label=, inputs=[{name, type, ...}], outputs=[...], run=fn, gpu=False): a card type; run(values) -> {output name: value}; types: text, number (optional min, max, step: with min and max the page draws a slider), boolean, choice (options=[...], at most 50), image/video/audio/file (a media file's path; run in the queue); mask (a grey picture; interface 2); color ('#rrggbb', needs a default; interface 2); time (seconds, or None when left empty; interface 2). Interface 2 (\"api\": 2 in plugin.json, which `new` writes for a node; interface 1 ignores these keys) also has, on a media input, optional=True (None when empty) or many={'min': 1, 'max': 8} (a list in the person's order), on a mask input of='<picture input>', and on a text output as='card'; a setting may have main=True (up to 3 shown on the card), when={'<choice or switch>': value or values} (needs a default, but for a file or a time; hidden ones reach run as their default), group, on a number unit, and on one number ring={'x': 'cx', 'y': 'cy'}: a circle the person drags on the picture, the number its radius in percent of the shorter side (min and max within 0 to 100), cx and cy two numbers from 0 to 100, its middle in percent of the width and the height; one output may be main=True (the card shows it); node(example='examples/x.jpg') is the card's picture before a run; node(category='look') is where people find it, by what they want to do: content (the things in the picture change: taken away, moved, swapped, redrawn), look (they stay, their look, frame or speed changes), sound (music too), text (subtitles and words), export, guide (references and control) (without one, or with another word: with the others); node(hint={'en': ..., 'zh': ...}) is one line under its name in lists, at most 80 characters; node(ask=fn) (interface 2) asks the prompt model on this computer one question before the run, which finds the answer as context.answer, a flat {name: words, number or true/false}, or None: always do something sensible with None. fn may return a list of two questions: the answer is then a list as long, None for the one without; node(again=True) lets a person have the same thing made another way: context.again (and given['again'] in ask) counts from 0, and an input named seed is moved on by itself; node(described='after') names the part of the answer that describes the whole picture after the edit: the person can read it and write their own, and run then finds theirs there (of two questions, in the first answer). context.described is what the person wrote, to be used as it is, or None where they wrote nothing. node(look=fn) (interface 2, a video-edit node with again=True): where the person's own agent is linked to the card, it looks at the video that was made; fn(given, answer) returns {'told': what the pictures show, 'questions': [{'text': a yes-or-no question, 'good': 'yes' or 'no', 'must': True or False}], 'at': [up to three shares of the length, 0 to 1]} or None; FreeVideo shows it the marked part before and after at these moments, and where a question that must be good is not, the node runs again with context.again one higher, three videos at most, and the best stays. fn(given) returns {'system': the rules, 'text': the question, 'pictures': [at most two input names]} or None; given has the settings, for a video the words it was made from, for a marked place True or False; with a second argument run(values, context) context.out is the folder media outputs go in, and the output value is the file's path in it (interface 2: image .png or .jpg, video .mp4, mask .png; an animated GIF or WebP is a file output with accept=['.gif', '.webp']). A label (the node's, a port's) is a string or {'en': ..., 'zh': ...} (en required: the page shows its own language, else en); a choice's options are strings or {'value': 'film', 'label': {'en': 'Film', 'zh': '胶片'}}; a file port needs accept=['.cube']; a text OUTPUT meant for the person (a note) may be {'en': ..., 'zh': ...} too, the page shows its own language. Media: there is no ffmpeg, use PyAV (copy a stream with add_stream_from_template to keep the sound). Models: declare them in plugin.json (model)",
     'context': "run(values, context), interface 2: context.out (a pathlib.Path, the folder media outputs go in); context.progress(done / total): how far it is, 0 to 1; raise context.refuse({'en': ..., 'zh': ..., 'values'?: {...}}, next={'en': ..., 'zh': ...}, at='<input>'): what is wrong with what was given and how to put it right, as the card says it. A run the person stops is ended from outside: nothing to check for",
     'preview': "api.node(..., preview=fn) (api 2): the card's large picture with the settings as they are, drawn again while the person moves a slider; fn(values, context) gets the settings as run does, a picture or video as a numpy array height x width x 3 uint8 (a mask height x width; a sound or a file is None), and returns such an array; context.opacity['<input>'] is how opaque each pixel is (height x width, uint8), None where all of it is: where the run keeps that, return it as a fourth channel; the picture is made smaller first: multiply sizes in pixels by context.scale; the random numbers of random, numpy.random and torch start the same each time; no files, no network, no graphics card, no model. Within a tenth of a second it follows the slider, within 3 seconds it comes when the slider is let go; leave it out where that cannot be",
     'material': "api.material(id) -> Path: the work or file a person chose for this plugin with a pick node of its page (the id its on() was given), read only; PermissionError for any other",
@@ -70,6 +70,7 @@ ENGINE = {
     'model': "api.model(name) -> Path: the folder of a model plugin.json declares, its files under the names declared there, checked. plugin.json (api 2): \"models\": [{\"name\": \"birefnet\", \"licence\": {\"name\": \"MIT\", \"restricted\": false (true: no commercial use), \"url\"?: ...}, \"files\": [{\"file\": \"model.safetensors\", \"url\": \"https://huggingface.co/...\", \"mirror\"?: its ModelScope address, \"sha256\": ..., \"bytes\": ...}], \"nodes\"?: [the nodes that need it; all when left out], \"when\"?: \"asked\" (fetched only when the code calls api.model: one of two sizes, say)}]. FreeVideo says the size and the licence before a run and fetches the files before the node takes the graphics card. Never change a file in the folder: other plugins may use the same one. Data formats only (.safetensors, .onnx, .gguf, .json, .txt); .pt, .ckpt and .bin are not taken into the plugin list",
     'dubbing_backend': 'api.dubbing_backend(name, "module:Class"): official plugins only',
     'register': 'def register(api): in the engine entry; called once when the plugin loads',
+    **plugin_video_kit.USAGE,
 }
 MANIFEST = ('plugin.json: icon: "icon.png" (a square PNG of 16 to 512 px, or an SVG, at most 64 KB, inside the folder; the plugin list shows only a PNG; draw what the plugin does in white lines on a coloured rounded square, from the SVG under "The icon" in the guide), id (= folder name), name, version (x.y.z), api: 2 (1 is enough without a node), '
             'usage: {text: "1. ...\\n2. ...", pictures?: [up to 3 PNG/JPEG/WebP files in the folder]} (how to use it, 2 to 4 numbered steps, plain text, at most 1000 characters; i18n.<language>.usage: the same text in that language), '
@@ -297,6 +298,7 @@ def _smoke_staged(folder, manifest, hints=None):
         "        rows[0]['left_out'] = host._loaded[sys.argv[2]].api._left_out\n"
         "        from freevideo_engine import plugin_workflows\n"
         "        rows[0]['workflows'] = plugin_workflows.problems(folder / source.name, sys.argv[2], host._loaded[sys.argv[2]].api.nodes)[:12]\n"
+        "        rows[0]['draws'] = any(node.get('video_model') is not None for node in api.nodes.values())\n"
         "    last = (host.read_state().get(rows[0]['id'] if rows else '') or {}).get('last_error') if rows else None\n"
         "    print(json.dumps(dict(rows[0], detail=str((last or {}).get('error') or '').split(chr(10))[0][:300], lines=str((last or {}).get('error') or '').split(chr(10))[1:]) if rows else None, default=str))\n")
     # Read as the page's server reads it: in its own small environment, without PyTorch (page_environment).
@@ -345,7 +347,12 @@ def _smoke_staged(folder, manifest, hints=None):
         hints.append(_row('example', 'no example picture for %s' % ', '.join(row['no_example'][:12]),
                           "fv plugin try with example true saves a result as the picture and says its place; then api.node(..., example='<that place>'): "
                           'the card shows it before the first run'))
-    return [_row(*found) for found in row.get('workflows') or ()] + \
+    workflows = [_row(*found) for found in row.get('workflows') or ()]
+    if hints is not None and row.get('draws'):      # its picture needs the real model: until then it is tried without; publishing asks for it
+        later = [one for one in workflows if one['problem'] == plugin_workflows.NO_PICTURE]
+        hints += [dict(one, where='example') for one in later]
+        workflows = [one for one in workflows if one not in later]
+    return workflows + \
         [_row('node %s' % node, problem, fix) for node, problem, fix in (row.get('refused') or [])[:5]] + \
         [_row(*found) for found in stops] + [_row('names', 'node %s: no English and Chinese name for %s' % (node, ', '.join(names[:12])),
                  "people see these on the card: label={'en': 'Colour', 'zh': '颜色'} for the node and each setting, and options=[{'value': 'white', "
@@ -533,6 +540,8 @@ def check(folder, smoke=True, hints=None, words=True):
         rows.append(_row('code', problem, 'remove it: plugins do not install packages or change core libraries'))
     rows += _page_calls(folder, manifest)
     rows += top_imports(folder, manifest)
+    drawing, pointed = plugin_video_kit.problems(folder)      # a node that edits with FreeVideo's video model
+    rows += [_row(*found) for found in drawing]
     if hints is not None:
         hints += publishing(folder) if manifest else []
         hints += [_row(*found) for found in plugin_workflows.hints(folder)]
@@ -543,6 +552,7 @@ def check(folder, smoke=True, hints=None, words=True):
         if manifest and manifest['api'] >= 2:
             hints += _said_hints(folder)
         hints += _model_hints(manifest)
+        hints += [_row(*found) for found in pointed]
     if manifest and words:
         chinese = next((value for key, value in (manifest.get('i18n') or {}).items() if key.lower() in ('zh', 'zh-hans', 'zh-cn')), {})
         stops, pointed = plugin_wording.read({}, dict(en=manifest['name'], zh=chinese.get('name') or ''))
@@ -1031,7 +1041,7 @@ NODE_ENGINE = """def register(api):
     api.node('shout', label={'en': 'Shout', 'zh': '大写'}, category='text',
              hint={'en': 'Writes the words in capitals', 'zh': '把文字改成大写'},
              inputs=[{'name': 'text', 'type': 'text', 'label': {'en': 'Text', 'zh': '文字'}, 'default': 'hello'}],
-             outputs=[{'name': 'result', 'type': 'text', 'label': {'en': 'Result', 'zh': '结果'}}], run=run)
+             outputs=[{'name': 'result', 'type': 'text', 'as': 'card', 'label': {'en': 'Result', 'zh': '结果'}}], run=run)
 """
 
 
@@ -1113,7 +1123,7 @@ Say the shot size first, then who does what.
 
 def new(folder, plugin_id=None, name=None, kind='page', based_on=None):
     """A plugin folder from the example: kind 'page' (a card kind, a command, settings: the page side's example) or 'node'
-    (an engine node and nothing on the page), 'skill' (a way to word a prompt) or 'workflow' (examples for the canvas), both without any
+    (an engine node and nothing on the page), 'edit' (a node that edits a video with FreeVideo's own video model), 'skill' (a way to word a prompt) or 'workflow' (examples for the canvas), the last two without any
     code. The id must be <owner>/<name>: the owner is the GitHub account that publishes."""
     folder = Path(folder)
     if folder.exists() and any(folder.iterdir()):
@@ -1129,11 +1139,14 @@ def new(folder, plugin_id=None, name=None, kind='page', based_on=None):
         return dict(error='in the plugins folder FreeVideo loads a plugin only from a folder named after its id', fix='make it in %s' % folder.with_name(folder_for(plugin_id)))
     if based_on:
         return _remix(folder, plugin_id, name, based_on)
-    if kind == 'node':
+    if kind in ('node', 'edit'):
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / 'engine.py').write_text(NODE_ENGINE, encoding='utf-8')
         manifest = dict(id=plugin_id, name=name or plugin_id, version='0.1.0', api=2, author='', description='', kinds=['node'],
                         engine=dict(entry='engine.py'))
+        if kind == 'edit':
+            manifest.update(plugin_video_kit.start(folder, plugin_id))
+        else:
+            (folder / 'engine.py').write_text(NODE_ENGINE, encoding='utf-8')
     elif kind in ('skill', 'workflow'):
         manifest = dict(id=plugin_id, name=name or plugin_id, version='0.1.0', api=2, author='', description='', permissions=[])
         (folder / (kind + 's')).mkdir(parents=True, exist_ok=True)
@@ -1146,6 +1159,6 @@ def new(folder, plugin_id=None, name=None, kind='page', based_on=None):
         manifest.update(id=plugin_id, name=name or plugin_id, version='0.1.0', author='', description='')
     (folder / 'plugin.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     mark_made(folder, plugin_id)
-    first = dict(node='edit engine.py', skill='edit skills/one.md and its label in plugin.json (fv plugin api skill)',
+    first = dict(node='edit engine.py', edit='edit engine.py', skill='edit skills/one.md and its label in plugin.json (fv plugin api skill)',
                  workflow='on the canvas select the cards, save them as a workflow and then as a file into workflows, and name it in plugin.json (fv plugin api workflow)').get(kind, 'edit web/index.js')
     return dict(folder=str(folder), id=plugin_id, next='%s, then fv plugin check %s' % (first, folder))

@@ -147,7 +147,12 @@ class Window:
         self.opener.start()
 
     def closed(self, tools):
-        found = windows_of({process.pid for process in self.one.processes()})
+        found, until = windows_of({process.pid for process in self.one.processes()}), time.monotonic() + 10
+        while not found and time.monotonic() < until:       # seen once: a window that is there and is not listed at that moment
+            time.sleep(.5)
+            found = windows_of({process.pid for process in self.one.processes()})
+        if len(found) != 1:
+            print('   its programs at that moment: %s' % [(process.pid, process.name()) for process in self.one.processes() if process.is_running()], flush=True)
         tools.check('%s: there is one window to close' % self.name, len(found) == 1, found)
         for window in found:
             close(window)

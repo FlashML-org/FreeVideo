@@ -51,7 +51,7 @@ def _plugin_steps(commands):
             ('status', 'The installed plugins and their states', ()),
             ('find', 'Search the plugin list as last read here', ('text',)),
             ('reload', 'FreeVideo reads an installed plugin again, no restart', ('id',)),
-            ('try', 'Run a node of a plugin folder once with sample inputs; outputs and one picture to look at', ('folder', '--node', '--inputs', '--example')),
+            ('try', 'Run a node of a plugin folder once with sample inputs; outputs and one picture to look at', ('folder', '--node', '--inputs', '--example', '--answer')),
             ('port-check', 'What a GitHub project is and whether its licence lets it be made into a plugin; first of all in a port', ('address',)),
             ('model-file', 'Size, SHA-256 and licence of a model file or repository, as plugin.json takes them', ('address',)),
             ('compare', 'How close the result of a port is to that of the original: numbers and one picture to look at', ('original', 'port')),
@@ -59,7 +59,7 @@ def _plugin_steps(commands):
         sub = steps.add_parser(step, help=text)
         for argument in arguments:
             if argument.startswith('--'):
-                sub.add_argument(argument, action='store_true' if argument in ('--no-smoke', '--example') else 'store', help='JSON object' if argument == '--inputs' else None)
+                sub.add_argument(argument, action='store_true' if argument in ('--no-smoke', '--example') else 'store', help='JSON object' if argument in ('--inputs', '--answer') else None)
             else:
                 sub.add_argument(argument.rstrip('?'), nargs='?' if argument.endswith('?') else None)
 
@@ -274,6 +274,8 @@ def main(argv=None):
                 fields['smoke'] = False
             if args.step == 'try' and args.inputs:
                 fields['inputs'] = json.loads(args.inputs)
+            if args.step == 'try' and args.answer:
+                fields['answer'] = json.loads(args.answer)
             if args.step == 'try' and args.example:
                 fields['example'] = True
             tool = 'freevideo_plugin_' + ('installed' if args.step == 'status' else args.step.replace('-', '_'))

@@ -9,6 +9,9 @@ its requirements.txt names are fetched into the copy when the node first misses 
 given are made up: a text, a number, a choice's first option, and for a picture, a video or a sound a few seconds of a
 talking toy rabbit at a potter's wheel (one of FreeVideo's own tour clips; drawn scenes and a tone where that clip is not there).
 A picture given for a video input is made into a short video that moves over it.
+A node that edits with FreeVideo's own video model (video_model) is tried with a stand-in for it (plugin_video_fake): no graphics
+card and no model are needed; what would be drawn is painted in one colour, all else is the original. A place to mark is the
+middle of the video, a stretch of time all of it.
 The code of a plugin runs here as it is, with what your own account may do: read a stranger's plugin first, or run this where
 nothing of yours is.
 Prints one JSON object: {ok, node, outputs, shot?, seconds} or {error, fix}. With --keep, a clip of before | after for the
@@ -26,6 +29,7 @@ import time
 import wave
 from pathlib import Path
 
+from . import plugin_edit
 from .plugin_environment import ends_first
 
 SAMPLE_SECONDS = 1
@@ -33,6 +37,7 @@ SHOT_HEIGHT = 270
 PICTURES = ('.png', '.jpg', '.jpeg', '.webp')
 CLIP = Path(__file__).resolve().parent.parent / 'web' / 'assets' / 'tour' / 'cc-speech.mp4'
 CLIP_SECONDS = 4
+MARK = dict(kind='rect', x=.35, y=.3, w=.3, h=.4)        # the place an edit is tried on: the middle
 
 
 def _scene(width, height, shift=0, seed=1):
@@ -198,6 +203,10 @@ def _sample(port, folder):
     kind = port['type']
     if 'default' in port:
         return port['default']
+    if kind == 'range':
+        return None         # all of it
+    if kind == 'move' or plugin_edit.painted(port):       # as the page sends it: the runner makes the masks (plugin_edit.selection)
+        return dict(at=0, shapes=[dict(MARK)], **(dict(dx=.25, dy=0) if kind == 'move' else {}))
     if 'many' in port:
         one = {key: value for key, value in port.items() if key != 'many'}
         return [_sample(dict(one, name='%s-%d' % (port['name'], n + 1)), folder)
@@ -218,6 +227,34 @@ def _sample(port, folder):
     if kind != 'mask':      # drawn once its picture is known: _sample_mask
         _sample_media(kind, path)
     return str(path)
+
+
+def _stand_in(node, given, out):
+    """The video model of a try, for a node that edits with one: plugin_video_fake."""
+    if node.get('video_model') is None:
+        return {}
+    from . import plugin_host as host, plugin_video_fake
+    files = [given[port['name']] for port in node['inputs'] if port['type'] in host.MEDIA_TYPES and isinstance(given.get(port['name']), str)]
+    return dict(video=plugin_video_fake.FakeEngine(files, out))
+
+
+def _asked(plugin_id, name, node, given, out):
+    """The question of a node that has one, as it would be asked: {text, pictures: [their places]}, {questions: [those]} of a list, {problem} or {} for none. Nobody is
+    asked here: the node runs with --answer, or with None, which is what it finds where no prompt model is installed."""
+    if not node.get('ask'):
+        return None
+    from . import plugin_ask, plugin_node_run
+    place = out / 'asked'
+    plugin_node_run.run(plugin_id, name, given, place, ask={})
+    try:
+        kept = json.loads((place / plugin_ask.QUESTION).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return dict(problem='ask ended without a question')
+    if kept.get('problem'):
+        return dict(problem=kept['problem'])
+    question = kept['question']
+    rows = [dict(text=one['text'], pictures=[str(place / shown) for shown in one['pictures']]) for one in (question if isinstance(question, list) else [question] if question else ())]
+    return dict(questions=rows) if isinstance(question, list) else rows[0] if rows else {}
 
 
 def _frame_at(path, fraction):
@@ -402,7 +439,7 @@ def _move_packages(source, target):
         return False
 
 
-def run(folder, node=None, inputs=None, out=None, keep=None, example=False, at=None):
+def run(folder, node=None, inputs=None, out=None, keep=None, example=False, at=None, reply=None):
     if not out:
         clear_old_tries()
     out = Path(out) if out else Path(tempfile.mkdtemp(prefix='fv-plugin-try-'))
@@ -413,7 +450,7 @@ def run(folder, node=None, inputs=None, out=None, keep=None, example=False, at=N
     folder = Path(folder).expanduser().resolve()
     packages = _packages(folder)
     try:
-        return _run(folder, node, inputs, out, keep, work, example, packages, at)
+        return _run(folder, node, inputs, out, keep, work, example, packages, at, **(dict(reply=reply) if reply else {}))
     finally:        # the copy is large; the samples and the results stay, and the packages for the next try of this folder
         for fetched in work.glob('*/*/.deps') if packages else ():
             if _move_packages(fetched, packages):
@@ -426,7 +463,7 @@ def _from(at, value):
     return str(Path(at or '.').absolute() / Path(value).expanduser()) if isinstance(value, str) and value else value
 
 
-def _run(folder, node, inputs, out, keep, work, example=False, packages=None, at=None):
+def _run(folder, node, inputs, out, keep, work, example=False, packages=None, at=None, reply=None):
     try:
         plugin_id = json.loads((folder / 'plugin.json').read_text(encoding='utf-8'))['id']
         if not isinstance(plugin_id, str):
@@ -443,7 +480,7 @@ def _run(folder, node, inputs, out, keep, work, example=False, packages=None, at
     if not plugin_dev.valid_id(plugin_id):
         return dict(ok=False, error='id %r is not <owner>/<name>' % plugin_id, fix='fv plugin check %s' % folder)
     from . import plugin_host as host
-    from . import plugin_node_run, plugin_refuse
+    from . import plugin_ask, plugin_node_run, plugin_refuse
     # A plugin made to replace one of FreeVideo's own (same id) is tried as itself: here the official folder holds only
     # it (outside that folder, FreeVideo's owner reads as someone passing as FreeVideo and is not read at all).
     nothing = work / 'no-official-plugins'
@@ -497,14 +534,19 @@ def _run(folder, node, inputs, out, keep, work, example=False, packages=None, at
                 _sample_video(moving, Path(given[port['name']]).expanduser())
                 given[port['name']] = str(moving)
         for port in nodes[node]['inputs']:
-            if port['type'] == 'mask' and port['name'] not in (inputs or {}) and given[port['name']]:
+            if (port['type'] == 'range' or plugin_edit.painted(port)) and isinstance(given.get(port['name']), dict):
+                given[port['name']] = plugin_edit.read(port, given[port['name']])       # as the page sends it
+            elif port['type'] == 'mask' and not plugin_edit.painted(port) and port['name'] not in (inputs or {}) and given[port['name']]:
                 _sample_mask(given[port['name']], given.get(port['of']))
     except Exception as error:   # noqa: BLE001
         return dict(ok=False, error='no sample for %s: %s' % (port['name'], str(error)[:80]), fix='give it in --inputs')
     _gpu_peak_reset()
     started = time.perf_counter()
     result_dir = out / 'run'
-    plugin_node_run.run(manifest['id'], node, given, result_dir)
+    asked = _asked(manifest['id'], node, nodes[node], given, out)
+    if asked and 'problem' in asked:
+        return dict(ok=False, node=node, error='bad_question', detail=asked['problem'], fix='correct what `ask` returns; the node would run without an answer')
+    plugin_node_run.run(manifest['id'], node, given, result_dir, **_stand_in(nodes[node], given, result_dir), **({} if asked is None else dict(answer=plugin_ask.answers(reply))))
     try:
         result = json.loads((result_dir / 'result.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -530,6 +572,13 @@ def _run(folder, node, inputs, out, keep, work, example=False, packages=None, at
                     fix=fixes.get(result.get('error'), 'fv plugin check %s' % folder), seconds=seconds)
     shot = _shot(result['outputs'], nodes[node], out)
     answer = dict(ok=not (page and page.get('errors')), node=node, outputs=result['outputs'], shot=shot, page=page, seconds=seconds, folder=str(out))
+    if asked:
+        answer['asked'] = asked
+    declared = nodes[node]
+    if declared.get('video_model') is not None:
+        answer['note'] = 'a stand-in drew this: what is painted in one colour is what the video model would draw, all else is the original'
+        if example:     # it would show people what the plugin does not make
+            answer['example'], example = 'not saved: make one with the real model, on the canvas', False
     if example:
         saved = _example(result['outputs'], nodes[node], node, folder)
         answer['example'] = saved or 'not saved: the result has no picture'
@@ -577,14 +626,15 @@ def main(argv=None):
     parser.add_argument('--keep')
     parser.add_argument('--example', action='store_true')
     parser.add_argument('--at')         # where a file of --inputs is looked for when it is named from a folder
+    parser.add_argument('--answer')      # what the prompt model is taken to say to the node's question
     args = parser.parse_args(argv)
     ends_first()
     try:
-        inputs = json.loads(args.inputs) if args.inputs else None
+        inputs, reply = (json.loads(given) if given else None for given in (args.inputs, args.answer))
     except ValueError:
-        print(json.dumps(dict(ok=False, error='--inputs is not JSON')))
+        print(json.dumps(dict(ok=False, error='--inputs or --answer is not JSON')))
         return 2
-    value = run(args.folder, args.node, inputs, args.out, args.keep, args.example, args.at)
+    value = run(args.folder, args.node, inputs, args.out, args.keep, args.example, args.at, reply)
     print(json.dumps({k: v for k, v in value.items() if v is not None}, ensure_ascii=False))
     return 0 if value.get('ok') else 1
 

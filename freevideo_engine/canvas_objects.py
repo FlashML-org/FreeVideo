@@ -353,7 +353,10 @@ class Objects:
             made = row.get('result') if value['state'] == 'done' and isinstance(row.get('result'), dict) else {}
             main = canvas_nodes.on_canvas((made.get('outputs') or {}).get(made.get('main')))
             if is_result_ref(main):
-                return {**self.views([main])[main], 'state': 'done', 'node': True, 'created_at': value['created_at']}
+                shown = self.views([main])[main]
+                # A video's names its saved work from the first, as a generation's does below: what is offered beside it comes with it.
+                return {**shown, 'state': 'done', 'node': True, 'created_at': value['created_at'],
+                        **({'work': main} if main.startswith('work:') and shown.get('video') else {})}
         progress = view.get('progress') or {}
         if value['state'] in ACTIVE and (view['status'] == 'cancelling' or stopping(row)):
             # Told to stop: how far it was and how long it had left say nothing any more. It ends when its work has.
@@ -806,6 +809,9 @@ def failed_at(error):
             at[key] = words
     if 'said' in at and isinstance(error.get('by'), str):
         at['by'] = error['by'][:200]
+    for key, most in (('agent', 80), ('agent_said', 300)):      # what the person's own agent is called, and why it could not do it: plain words
+        if isinstance(error.get(key), str) and error[key].strip():
+            at[key] = ' '.join(error[key].split())[:most]
     return at
 
 
@@ -1789,7 +1795,7 @@ def source_kind(card):
         return 'video'
     if card['type'] == 'enhance':  # the words it wrote, as a text card's
         return 'text'
-    if card['type'] in ('image', 'text', 'cast', 'lora', 'skill'):
+    if card['type'] in ('image', 'text', 'cast', 'lora', 'skill', 'agent'):
         return card['type']
     return ref_kind(current_ref(card) or '')
 

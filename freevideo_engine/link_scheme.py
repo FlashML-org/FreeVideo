@@ -241,6 +241,8 @@ def macos_url_types():
 def enabled():
     """Whether plugins are open (plugin_routes.enabled): only then does the first start look for the share code a new user
     brought (the clipboard is never read for a closed feature), and only then is the Linux menu entry the links' handler
-    (it is rewritten at each start of the launcher, so it follows by itself)."""
+    (it is rewritten at each start of the launcher, so it follows by itself). Where the plugin list was never read, as on
+    every new installation, plugins are open and both of these still wait for it: the list must have said so."""
     from .plugin_routes import enabled as opened
-    return opened()
+    from .plugin_stop import forced, said
+    return opened() and (forced() is True or (said() or {}).get('open') is True)

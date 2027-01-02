@@ -49,7 +49,7 @@ ALSO = (('test_card_room', 'card_room.py', ''), ('test_unreadable_local_files', 
         # The memory of the card, shared by every model, and a model or a mirror address of the person's own: none of these needs a card.
         ('test_room', 'room/budget.py', ''), ('test_room_pace', 'room/pace.py', ''), ('test_held_budget', 'room/budget.py', ''),
         ('test_card_wait', 'card_wait.py', ''), ('test_download_mirror', 'download_mirror.py', ''),
-        ('test_download_recovery', 'provider_resume.py', ''),
+        ('test_download_recovery', 'provider_resume.py', ''), ('test_download_limits', 'download_limits.py', ''),
         # Every quality level of every video model, with the kernels that PyTorch has on Windows.
         ('test_levels_windows_kernels', 'levels.py', ''),
         # The installation's own model deleted: a long path, a file that is open, folders of a person's own behind a junction.

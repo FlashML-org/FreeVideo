@@ -250,11 +250,11 @@ FILE_URL = (r'''(?P<url>(?i:file):(?://(?P<host>[^/\s"'<>]*))?(?:/+|(?=[A-Za-z]:
 # web/error_panel.js and app/src/failure/advice.ts hold the same names; tests/test_report_field_names.py reads which
 # ones are needed from the request shapes and the checks.
 FIELD_NAMES = tuple('''
-    abandon action active activity adapters add_trigger_words adjust after agent align allow allow_empty_prompt anchor api approve args aside asked
+    abandon action active activity adapters add_trigger_words adjust after agent align allow allow_empty_prompt anchor answer api approve args aside asked
     aspect at attach attachment attachments audio axis b base_revision base_steps beats before blend block_seconds blocking blur bottom builtin by
     bytes c1 c2 camera cancel canvas canvases capabilities caption captions card cards cascade cast catalog changes character characters chat client
     client_id clip clip_id clip_ids clips code color columns confirm confirmations connect content context contiguous continue continue_from
-    continuity contrast copyOf count crop cues current cursor cuts cx cy data_base64 degrees delete depth description detail digest direction
+    continuity contrast copyOf count crop cues current cursor cuts cx cy data_base64 declined degrees delete depth description detail digest direction
     director disconnect do document documents drama earlier early_steps edge edit editor editor_project enabled end end_sample episode error
     estimate_s estimate_seconds events expand exposure extend face facing fallback feather feet file file_names files fill first
     first_frame_reference flag flipX flipY font force_regenerate format fps frame frames framing freevideo freevideo_enhance from from_job gap gpu

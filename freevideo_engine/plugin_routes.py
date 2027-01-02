@@ -16,8 +16,9 @@ server answers.
 - GET  /freevideo/plugins/<owner>/<name>/versions   {id, versions: [{n, saved, message, current}]}
 - POST /freevideo/plugins/<owner>/<name>/restore    {n} -> {ok, n, from} | {error}
 - POST /freevideo/plugins/<owner>/<name>/usage      {text, pictures: [{keep: n} | {data: base64}]} -> {usage: {text, pictures}} | {error}   (plugin_usage)
-- POST /freevideo/plugins/github/prepare       {url} -> {id, name, version, commit, installed, unchecked} | {failed}   (plugin_github)
-- POST /freevideo/plugins/github/install       {url, commit, confirmed: true, replace?} -> {installed, commit, restart?} | {failed}
+- POST /freevideo/plugins/github/prepare       {url} -> {id, name, version, commit, at, does, installed, same, unchecked} | {failed}   (plugin_github)
+- POST /freevideo/plugins/github/install       {url, commit, at, confirmed: true, replace?} -> {installed, commit, restart?} | {failed}
+- POST /freevideo/plugins/catalog/look                 {changed}: the page was opened; asks the list and the authors' repositories what is newer (look_now)
 - GET  /freevideo/plugins/page-key             {key}, for FreeVideo's own page only; install, publish, sign-in, switch,
   reload, restore, restart and the row's actions take it in X-FreeVideo-Plugin-Key (_by_person), else 403 {error: page_key}
 - POST /freevideo/plugins/<owner>/<name>/uninstall, .../uninstall/undo, .../update, .../previous   the row's menu (plugin_row_actions)
@@ -56,7 +57,7 @@ API = 1
 
 def enabled():
     """Whether plugins are open here now: FREEVIDEO_PLUGINS ('1' or '0') when set, else the index's signed `open` as last
-    verified. Anything that fails counts as closed."""
+    verified, open where it was never read. Anything that fails counts as closed."""
     try:
         from .plugin_stop import opened
         now = opened()
@@ -116,7 +117,7 @@ def facts():
     from .plugin_restart import state
     # restart: a plugin whose engine part ran is off and its threads run until a restart (plugin_restart.state).
     from .plugin_stop import github_open
-    # github: whether a plugin may be installed straight from a GitHub address (the signed list says; closed unless it does).
+    # github: whether a plugin may be installed straight from a GitHub address (the signed list says; yes where it was never read).
     from .plugin_making import first
     being = first()
     value = dict(api=API, enabled=True, installed=[dict(row, being_made=True) if row['id'] == being else row for row in listing()], index_ready=index_ready(), paused=paused(), restart=state(), github=github_open())
@@ -794,11 +795,23 @@ def add_routes(routes, web):
 
         def now():
             answer = plugin_github.install(url, confirmed=body.get('confirmed') is True, replace=body.get('replace') is True,
-                                           commit=body.get('commit'), busy=busy)
+                                           commit=body.get('commit'), at=body.get('at'), busy=busy)
             if answer.get('installed'):
                 plugin_host.person_used(answer['installed'])
             return answer
         return web.json_response(await _change(now))
+
+    # The plugins page was opened: is there a newer version of what is here, in the list or in its author's own repository?
+    @routes.post('/freevideo/plugins/catalog/look')
+    async def plugins_look(request):
+        _person_only(web, request)
+        import asyncio
+        from . import plugin_row_actions
+
+        def look():
+            ids = [m['id'] for f, m, _ in plugin_host.here() if m is not None and f.parent != plugin_host.official_root()]
+            return plugin_row_actions.look_now(ids) if ids else False
+        return web.json_response(dict(changed=await asyncio.to_thread(look)), headers={'Cache-Control': 'no-store'})
 
     # The row's menu (plugin_row_actions): uninstall, update, the previous version back.
     def _busy():   # something is being made: an engine part waits for it to end before it is imported
@@ -979,7 +992,7 @@ def add_node_routes(routes, web):
         try:
             import asyncio
             job = await asyncio.to_thread(plugin_node_queue.QUEUE.submit, plugin_id, request.match_info['node'],
-                                          body.get('inputs'), body.get('source'), body.get('title'), body.get('held'), person=True)
+                                          body.get('inputs'), body.get('source'), body.get('title'), body.get('held'), person=True, again=body.get('again', 0), answer=body.get('answer'))
         except plugin_node_queue.Off as off:
             return web.json_response(dict(error=str(off)), status=409)
         except LookupError:

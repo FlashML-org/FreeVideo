@@ -1,0 +1,1 @@
+export{vd as loadFailedWords}from"./opening-CU6laG0w.js";

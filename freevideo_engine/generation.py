@@ -266,16 +266,16 @@ LATER = {'upscale_from': '', 'upscale_to': '', 'fast_mode': 'none', 'shown_estim
 NO_REDRAW_ON_MAC = 'Redrawing an area is not available on Mac yet'
 
 
-def region_request(value):
+def region_request(value, borrowed=None):
     """The Redraw area request (region_video.parse) with its part resolved inside the output or input folder as a
-    continued part's video is, or None when the request redraws nothing."""
+    continued part's video is, or None when the request redraws nothing. `borrowed`: a plugin's request, whose files FreeVideo
+    has checked and copied itself (plugin_video_engine); no other request may name a state to draw from."""
     from .comfy_continuation import optional_text, resolve_continue_from
     value = optional_text(value)
     if not value:
         return None
     from . import host
     from .region_video import parse
-    folders = host.folders()
     if isinstance(value, str):
         import json
         try:
@@ -284,6 +284,11 @@ def region_request(value):
             raise ValueError('The selection could not be read') from error
     if not isinstance(value, dict) or not isinstance(value.get('clip'), str):
         raise ValueError('The selection could not be read')
+    if borrowed:
+        return parse(value)
+    if 'state' in value:
+        raise ValueError('The selection could not be read')
+    folders = host.folders()
     clip = resolve_continue_from(value['clip'], folders.get_output_directory(), folders.get_input_directory())
     return parse(dict(value, clip=str(clip)))
 
@@ -320,6 +325,11 @@ def run(inputs, host):
     if setup_under_way.wait(comfy_bridge.installation_root(), cancelled=lambda: host.cancel_requested(), publish=lambda row: host.publish(row)) and host.cancel_requested():
         host.publish({'label': 'Generation cancelled', 'phase': 'cancelled', 'overall': {'status': 'cancelled'}})
         raise InterruptProcessingException('Cancelled')
+    # Set by plugin_video_engine only: a request read from a page or a file cannot have it (engine_chain.graph_inputs).
+    borrowed = inputs.get('borrowed') or {}
+    if borrowed.get('open'):
+        from .video_open import run as opened
+        return opened(borrowed, host)
     if own_video_model(inputs):
         from .video_part import run as made_by_its_own
         return made_by_its_own(inputs, host)
@@ -359,10 +369,13 @@ def run(inputs, host):
     if sys.platform == 'darwin' and optional_text(region_edit):
         # Refused here, before any model is stopped or loaded.
         raise ValueError(NO_REDRAW_ON_MAC)
-    region = region_request(region_edit)
+    region = region_request(region_edit, borrowed)
     if region is not None:
         # Redraw area: one full-size pass over the part's own video, nothing continued; removing writes no prompt.
         two_pass, preview, refine_from, continue_from, frames, fast_mode = False, False, '', '', 0, 'none'
+        # As long as what is drawn (the engine reads it off the part itself): a length in rounded seconds can come out a step longer.
+        from .region_video import probe
+        seconds = probe(region)[1] / 24
         allow_empty_prompt = allow_empty_prompt is True or region['remove']
         if region['remove'] and region['start'] > 0:
             # Removing starts from keyframes the image model has cleaned: refused before anything loads without it.
@@ -519,7 +532,7 @@ def run(inputs, host):
         prewarm.update(host.hand_over())
     metadata, rewrite_report, graph = (host.request_metadata(refine_from, upscale_from) if upscale_from
                                        else host.request_metadata(refine_from))
-    output_root = Path(host.output_root()).resolve()
+    output_root = Path(borrowed.get('root') or host.output_root()).resolve()
 
     def kept(exported):
         if not options.get('continue_from'):
@@ -661,7 +674,7 @@ def run(inputs, host):
     thumbnail_later(output_root, relative)
     host.chain_finished(chain, relative.as_posix(), result_report[0], measured.get('continuation'))
     from .encoder_prewarm import warm_target
-    target = warm_target(measured)
+    target = None if borrowed else warm_target(measured)      # a plugin's run: its folder goes with it
     from .resident_process import OWNER
     busy = host.busy
     # A finished request keeps the models for the next one while memory is ample;

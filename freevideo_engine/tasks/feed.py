@@ -75,7 +75,7 @@ class Feed:
         self._comfy_seen = None
         self._waits = True                # whether anything stood in line when the queue was last read
         self._memory_seen = {}, None      # as memory_changed reads it
-        self._plugin_seen = None, [], []  # when last looked: the plugin run that had the card, the tasks installing packages, the silent ones
+        self._plugin_seen = None, [], [], []  # when last looked: the plugin run that had the card, the tasks installing packages, the silent ones
         self.path = Path(path) if path is not None else None
         self.clock = clock
         self.lock = threading.Lock()
@@ -154,7 +154,8 @@ class Feed:
             found = plugin_jobs.queue().holder()
             rows = [row for row in self.jobs.rows() if row['status'] == 'running']
             now = (found and (found['run'], found.get('quiet')), [row['id'] for row in rows if plugin_jobs.preparing(row)],
-                   [(row['id'], plugin_jobs.quiet(row)['quiet']) for row in rows if plugin_jobs.quiet(row)])
+                   [(row['id'], plugin_jobs.quiet(row)['quiet']) for row in rows if plugin_jobs.quiet(row)],
+                   [(row['id'], asked) for row in self.jobs.rows() if row['status'] in ('queued', 'running') and row['kind'] == plugin_jobs.KIND and (asked := plugin_jobs.asking(row))])
         except Exception:  # noqa: BLE001 - unreadable for a moment: read again next time, the other tasks' changes go on
             _LOG.debug('Could not read the plugins at work', exc_info=True)
             return False
@@ -351,7 +352,7 @@ class Feed:
         plugin node's own task, preparing while its packages are installed. `quiet`, in either: whole minutes
         that plugin has not said how far it is, once they are plugin_node_queue.QUIET."""
         from ..agent import plugin_jobs
-        own = dict(plugin=dict(plugin_jobs.named(plugin_jobs.plugin_id_of(row)), preparing=plugin_jobs.preparing(row), **plugin_jobs.quiet(row))) if row['kind'] == plugin_jobs.KIND else {}
+        own = dict(plugin=dict(plugin_jobs.named(plugin_jobs.plugin_id_of(row)), preparing=plugin_jobs.preparing(row), **plugin_jobs.quiet(row), **plugin_jobs.asking(row))) if row['kind'] == plugin_jobs.KIND else {}
         if row['status'] != 'waiting' or entry['held'] or self.jobs.paused or not (self.tasks._line(row) == 'gpu' or plugin_jobs.on_card(row)):
             return own
         found = plugin_jobs.holding(row)
