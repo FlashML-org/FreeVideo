@@ -10,6 +10,8 @@ on:
       - freevideo_engine/engine_bytecode.py
       - freevideo_engine/source_bytecode.py
       - freevideo_engine/service_ready.py
+      - freevideo_engine/launcher_code.py
+      - freevideo_engine/loopback.py
       - freevideo_engine/macos_encoder*.py
 
 permissions:
@@ -45,7 +47,7 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: |
-          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_engine_bytecode test_source_bytecode.CompileTests test_source_bytecode.NowTests test_service_ready
+          python -B .github/checks/named_tests.py $env:GITHUB_WORKSPACE .github/checks/windows-tests test_engine_bytecode test_source_bytecode.CompileTests test_source_bytecode.NowTests test_service_ready test_launcher_code test_loopback_refused
           exit $LASTEXITCODE
       - name: What each process compiles itself, before and after
         if: ${{ !cancelled() }}

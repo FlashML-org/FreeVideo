@@ -5,6 +5,12 @@ __version__ = "2026.9.16.41444"
 from pathlib import Path as _Path
 _build_version = _Path(__file__).with_name('build-version.txt')
 try:
+    from .launcher_code import install as _compiled_once
+    _compiled_once()          # first, so that all that follows is read and not compiled; only after a small update of the launcher
+except ModuleNotFoundError as _error:
+    if _error.name != __name__ + '.launcher_code':       # as below
+        raise
+try:
     from .long_paths import io_path as _io_path
 except ModuleNotFoundError as _error:
     # Version-stamp probes may copy only this initializer, without the engine.

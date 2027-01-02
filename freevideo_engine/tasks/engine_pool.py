@@ -41,9 +41,9 @@ import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import Request
 
-from .. import comfy_environment, processes
+from .. import comfy_environment, loopback, processes
 from ..chosen_model import OWN
 from ..long_paths import io_path
 from ..pool_resources import usual_steps
@@ -152,7 +152,7 @@ class Card:
         data = None if value is None else json.dumps(value, default=str).encode('utf-8')
         request = Request(self.url + path, data=data, headers={'Content-Type': 'application/json', HEADER: self._token})
         try:
-            with build_opener(ProxyHandler({})).open(request, timeout=timeout) as reply:
+            with loopback.opener().open(request, timeout=timeout) as reply:
                 body = reply.read()
         except HTTPError as error:
             body = error.read()

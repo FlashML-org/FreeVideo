@@ -5,7 +5,6 @@ Only our node entry point and our template are installed in the selected ComfyUI
 An existing server is never stopped by this launcher.
 """
 import errno
-import functools
 import hashlib
 import ipaddress
 import re
@@ -24,11 +23,11 @@ from types import SimpleNamespace
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import Request
 
 from .base_model import none_installed
 from .comfy_bridge import installation
-from . import disk_space, launch_view
+from . import disk_space, launch_view, loopback
 from .comfy_environment import isolated_environment
 from .comfy_setup import Setup, SetupRunner
 from .desktop_runtime import materialize_source, own_code_broken, source_release
@@ -69,7 +68,7 @@ def announce_stop(url, reason=None, timeout=2):
     try:
         request = Request(loopback_url(url) + '/freevideo/launcher/stopping', data=json.dumps({'reason': reason} if reason else {}).encode(),
                           headers={'Content-Type': 'application/json'}, method='POST')
-        with build_opener(ProxyHandler({})).open(request, timeout=timeout):
+        with loopback.opener().open(request, timeout=timeout):
             pass
     except (OSError, ValueError) as error:
         if not ask_unreachable(url, error, 'stopping', timeout=timeout, reason=reason):
@@ -81,13 +80,12 @@ def announce_stop(url, reason=None, timeout=2):
 def wait_unanswered(url, seconds=3.):
     """After an end by force: until nothing listens at the address any more, so the next start gets it and the open pages
     find it there."""
-    import socket
     from urllib.parse import urlsplit
     there = urlsplit(url)
     until = time.monotonic() + seconds
     while time.monotonic() < until:
         try:
-            socket.create_connection((there.hostname, there.port), timeout=.3).close()
+            loopback.connect((there.hostname, there.port), timeout=.3).close()
         except (OSError, ValueError):
             return
         time.sleep(.05)
@@ -128,7 +126,7 @@ def cancel_running_generation(url):
                     request = Request(url + '/freevideo/cancel',
                         data=json.dumps(dict(prompt_id=prompt_id, node_id=node_id)).encode(),
                         headers={'Content-Type': 'application/json'}, method='POST')
-                    with build_opener(ProxyHandler({})).open(request, timeout=timeout()) as reply:
+                    with loopback.opener().open(request, timeout=timeout()) as reply:
                         reply.read(4096)
                     requested.add((prompt_id, node_id))
                 stopped.wait(min(SHUTDOWN_POLL_SECONDS, timeout()))
@@ -291,16 +289,10 @@ def matches_listener(info, url):
     return wanted in hosts or ('::' if ':' in wanted else '0.0.0.0') in hosts
 
 
-@functools.cache
-def _own():
-    """Made once: each one reads the certificates of the system, which an address of this computer needs none of."""
-    return build_opener(ProxyHandler({}))
-
-
 def get_json(url, timeout=2):
     # Proxy settings must never send loopback requests to an external proxy.
     try:
-        with _own().open(Request(loopback_url(url), headers={'Accept': 'application/json'}), timeout=timeout) as reply:
+        with loopback.opener().open(Request(loopback_url(url), headers={'Accept': 'application/json'}), timeout=timeout) as reply:
             value = reply.read(2 * 1024 * 1024 + 1)
             if len(value) > 2 * 1024 * 1024:
                 raise ValueError('ComfyUI response is too large')
@@ -328,6 +320,8 @@ def server_info(url):
         value = note and note.info()
         if value:
             return dict(value, status='freevideo')
+        if reason == 'refused':
+            return dict(status='offline', reason=reason)        # nothing listens: there is no other program to ask for
     try:
         value = get_json(url + '/system_stats')
         if isinstance(value, dict) and 'system' in value:
@@ -691,7 +685,7 @@ def models_let_go(url, timeout=30):
     not there, or of a version that does not know the question, holds nothing back: deleting looks at the engine's lock itself."""
     try:
         request = Request(loopback_url(url) + '/freevideo/launcher/let-go', data=b'{}', headers={'Content-Type': 'application/json'}, method='POST')
-        with build_opener(ProxyHandler({})).open(request, timeout=timeout) as reply:
+        with loopback.opener().open(request, timeout=timeout) as reply:
             return json.loads(reply.read(65536)).get('gone') is not False
     except (OSError, ValueError, AttributeError, HTTPException):
         return True

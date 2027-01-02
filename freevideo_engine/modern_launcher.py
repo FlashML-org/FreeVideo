@@ -1425,8 +1425,9 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             # Seconds have passed since the click: a window that only appears can be behind the ones used meanwhile.
             window.raise_()
             window.requestActivate()
-        from . import launcher_opens, start_program
+        from . import launcher_code, launcher_opens, start_program
         start_program.shown()
+        launcher_code.later()
         QTimer.singleShot(0, lambda: launcher_opens.note(result='window'))
         QTimer.singleShot(1500, window, lambda: launcher_opens.note(front=window.isActive()))
         from . import window_cache
