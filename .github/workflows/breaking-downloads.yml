@@ -1,0 +1,57 @@
+name: breaking-downloads
+
+# A large model file comes whole, by itself, over a line that breaks: real curl on a real Windows and on Linux, and a server beside it that breaks off where it is told to. The same cases on the source before the repair have to fail.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/breaking-downloads.yml
+      - .github/checks/breaking_downloads.py
+      - freevideo_engine/download_*.py
+      - freevideo_engine/network.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: breaking-downloads-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  breaks:
+    name: breaks (${{ matrix.system }}, ${{ matrix.source }})
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2025, ubuntu-24.04]
+        source: [before, after]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: ${{ matrix.source == 'before' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 2605c4770205adbcec5551530cc34b3f66cd75e2
+          path: before
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages of the page's own Python
+        shell: pwsh
+        run: |
+          python -B -c "from freevideo_engine import page_environment as p; print('\n'.join(p.packages()))" | Set-Content $env:RUNNER_TEMP/packages.txt -Encoding utf8NoBOM
+          python -m pip install -r $env:RUNNER_TEMP/packages.txt
+          exit $LASTEXITCODE
+      - name: Each case twenty times
+        shell: pwsh
+        run: |
+          $source, $more = '.', @()
+          if ('${{ matrix.source }}' -eq 'before') { $source, $more = 'before', @('--seen-red') }
+          python -B .github/checks/breaking_downloads.py $source $env:RUNNER_TEMP/breaks --rounds 20 --side 4 @more
+          exit $LASTEXITCODE

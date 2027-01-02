@@ -23,8 +23,10 @@ Needs: PyInstaller's launcher packages, 50 GB of room. The last line is VERDICT:
 """
 import json
 import os
+import re
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import struct
 import subprocess
@@ -41,7 +43,9 @@ import import_time          # beside this file
 if os.name == 'nt' and (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
     raise SystemExit('only on a machine that is thrown away')
 
-LISTED, FETCHED, STARTED = 120, 45 * 60, 240       # seconds
+LISTED, FETCHED, STARTED = 120, 60 * int(os.environ.get('CHECK_FETCH_MINUTES') or 45), 240       # seconds
+TOLD = 30                   # seconds between two lines of how far a download is
+SOURCE = os.environ.get('CHECK_SOURCE') or ''        # the place a person chose for downloads, in the settings; '' for none chosen
 OWN, LIGHT = ('sampler/h3-pika', 'pika-8step'), ('sampler/h3-fasth3', 'fasth3-8step')
 CARD = '''"""A graphics card that is not there, for a check on a computer without one: only what hardware.detect answers is replaced."""
 import importlib.util, sys
@@ -150,11 +154,12 @@ class Service:
             self.port = held.getsockname()[1]
         self.address, self.log, self.files = 'http://127.0.0.1:%d' % self.port, work / 'service.log', work / 'files'
         self.files.mkdir()
+        self.engine, self.events = Path(engine), work / 'network.jsonl'
         python = page_environment.python(engine, current=True) or page_environment.ensure(engine)
         print('     the page runs in', Path(python).relative_to(engine) if Path(python).is_relative_to(engine) else python, flush=True)
         selected = dict(root=str(self.files), engine=str(engine), source=machine['source'], python=str(python))
         env = dict(runtime.isolated_environment(engine, machine['source']), PYTHONPATH=machine['source'], FREEVIDEO_HOME=str(engine), PYTHONUTF8='1', PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
-                   FREEVIDEO_KEEP_MODELS='off', FREEVIDEO_ENCODER_PREWARM='off', FREEVIDEO_MULTI_GPU='off')
+                   FREEVIDEO_NETWORK_EVENTS=str(self.events), FREEVIDEO_KEEP_MODELS='off', FREEVIDEO_ENCODER_PREWARM='off', FREEVIDEO_MULTI_GPU='off')
         env.update(runtime.page_service_install_environment(dict(selected, install_python=machine['python'])))
         with self.log.open('wb') as log:
             self.process = processes.popen(runtime.page_service_command(selected, '127.0.0.1', self.port), cwd=machine['source'], env=env,
@@ -207,14 +212,78 @@ def short(row):
     return {name: row.get(name) for name in ('id', 'usable', 'why', 'missing', 'values')}
 
 
-def fetched(service, row):
-    """What is missing of a level is downloaded as the page has it downloaded; how it stands is asked as the page asks."""
+def told(text, lines=None):
+    """A log as it may be shown: of an address only its host stays, for what follows may be signed."""
+    rows = re.sub(r'(https?://[^/\s"\'?]+)[^\s"\'<>]*', r'\1/...', text).splitlines()
+    return rows if lines is None else rows[-lines:]
+
+
+def written(service):
+    """What was written down while it was downloaded: the downloader's log, its queue, a line for each try of a source, and the service's log."""
+    return [path for path in (*(service.engine / name for name in ('model-downloader.log', 'model-queue.json', 'downloads.jsonl')), service.events, service.log) if path.is_file()]
+
+
+def stopped(service, said):
+    """Why a download is not done: what its row says, the last lines of what was written down, the files as they are, and the room there is."""
+    status, shelf = service.ask('GET', '/freevideo/models')
+    rows = [one for one in (shelf.get('models') or [] if status == 200 else []) if one.get('state') not in ('ready', 'absent')]
+    for one in rows or [shelf, said]:
+        print('     THE PAGE IS TOLD', json.dumps(one, ensure_ascii=False, default=str)[:1500], flush=True)
+    for path in written(service):
+        if path.name == 'model-queue.json':
+            for name, one in json.loads(path.read_text(encoding='utf-8')).get('rows', {}).items():
+                if one.get('state') != 'ready':
+                    print('     ROW', name, *told(json.dumps(one, ensure_ascii=False))[:1], flush=True)
+            continue
+        text = '\n'.join(line for line in path.read_text(encoding='utf-8', errors='replace').splitlines() if '"Python-urllib' not in line)
+        for line in told(text, 200 if path.name == 'model-downloader.log' else 50):
+            print('     %s: %s' % (path.name, line[:600]), flush=True)
+    for path in sorted((service.engine / 'prepared').rglob('*')):
+        try:
+            about = path.stat()
+        except OSError as error:
+            print('     FILE %s: %r' % (path.relative_to(service.engine), error), flush=True)
+            continue
+        if path.is_file() and ('.partial' in path.name or about.st_size >= 2**26):
+            print('     FILE %s, %d bytes, written %s' % (path.relative_to(service.engine), about.st_size, time.strftime('%H:%M:%S', time.gmtime(about.st_mtime))), flush=True)
+    print('     ROOM %.1f GB' % (shutil.disk_usage(service.engine).free / 1e9), flush=True)
+    return rows
+
+
+def waited(service, body, status, said, begun):
+    """How it stands once all of it is here, one of them has failed (what waits behind that one would wait for ever), or the time is over."""
     from freevideo_engine.model_store import LIVE
-    body, until, begun = dict(values=row['request'], pieces=row['missing']), time.monotonic() + FETCHED, time.monotonic()
-    status, said = service.ask('POST', '/freevideo/accel/v1/again', dict(body, fetch=True))
-    while status == 200 and said['missing'] and time.monotonic() < until and any(one['state'] in LIVE for one in said['missing']):
+    shown = None
+    while status == 200 and said['missing'] and time.monotonic() < begun + FETCHED:
+        states = [one['state'] for one in said['missing']]
+        if 'failed' in states or not any(state in LIVE for state in states):
+            break
+        if shown is None or time.monotonic() - shown >= TOLD:
+            shown = time.monotonic()
+            print('     %5.0f s, %.1f GB of room: %s' % (shown - begun, shutil.disk_usage(service.engine).free / 1e9, ', '.join(
+                '%s %s, %d bytes to come' % (one['id'], one['state'], one['bytes']) for one in said['missing'])), flush=True)
         time.sleep(5)
         status, said = service.ask('POST', '/freevideo/accel/v1/again', body)
+    return status, said
+
+
+def fetched(service, row):
+    """What is missing of a level is downloaded as the page has it downloaded; how it stands is asked as the page asks. One that fails is
+    told with its reason, and then asked for once more as the page's own key does."""
+    body, begun = dict(values=row['request'], pieces=row['missing']), time.monotonic()
+    status, said = waited(service, body, *service.ask('POST', '/freevideo/accel/v1/again', dict(body, fetch=True)), begun)
+    if status != 200 or said['missing']:
+        print('     STOPPED after %.0f s, at %s' % (time.monotonic() - begun, time.strftime('%H:%M:%S', time.gmtime())), flush=True)
+        failed = [one['id'] for one in stopped(service, said) if one['state'] == 'failed']
+        check('it is downloaded without being asked for once more', False, failed)
+        for identity in failed:
+            print('     ONCE MORE', identity, *service.ask('POST', '/freevideo/models/%s/resume' % urllib.parse.quote(identity, safe='')), flush=True)
+        if failed:
+            status, said = waited(service, body, *service.ask('POST', '/freevideo/accel/v1/again', body), begun)
+            done = status == 200 and not said['missing']
+            print('     ONCE MORE: %s, %.0f s after the first asking' % ('it went on, and all of it is here' if done else 'it is not here', time.monotonic() - begun), flush=True)
+            if not done:
+                stopped(service, said)
     print('     %.0f s' % (time.monotonic() - begun), flush=True)
     return status == 200 and not said['missing'] and bool(said['request']), said
 
@@ -298,6 +367,9 @@ def walk(engine, work):
         asked(engine, 'the page service, ' + words, False)
     if os.name == 'nt':
         asked(engine, 'the launcher', True)
+    if SOURCE:
+        from freevideo_engine import download_settings
+        print('     downloads from %s' % download_settings.preference(engine, SOURCE)['source'], flush=True)
     service = Service(engine, machine, work)
     try:
         if not service.opened():
@@ -334,6 +406,9 @@ def walk(engine, work):
         own_loras(service)
     finally:
         service.end()
+        (work / 'kept').mkdir()
+        for path in written(service):
+            (work / 'kept' / path.name).write_text('\n'.join(told(path.read_text(encoding='utf-8', errors='replace'))) + '\n', encoding='utf-8')
 
 
 def main():

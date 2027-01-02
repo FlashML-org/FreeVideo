@@ -31,8 +31,13 @@ class Following:
             self.value.update(('blob %d\0' % self.size).encode())
 
     def start(self, path, offset):
-        """`offset`: how much of the file is kept; what comes is put behind it."""
-        if offset < self.at or not offset or self.file not in (None, _file(path)):
+        """`offset`: how much of the file is kept; what comes is put behind it. It counts the parts that lie ahead as well, so the file
+        itself may not be there yet: a connection that broke off before the first part was whole."""
+        try:
+            there = _file(path)
+        except OSError:
+            there = None
+        if offset < self.at or there is None or self.file not in (None, there):
             self.forget()
         self.ending = threading.Event()
         self.thread = threading.Thread(target=self._follow, args=(path, self.ending), name='download-hash', daemon=True)
