@@ -111,6 +111,9 @@ def try_download(candidate, home, token='', *, progress=None, cancel=None, langu
         folder = source.prepare(value, previous, bundle, current_source, target, home, base)
         cancelled()
         source.atomic_json(pending_path(home, candidate), {'overlay': folder.name, 'identity': value['identity']})
+        if value['gui']:
+            from . import launcher_code
+            launcher_code.ahead(source.io_path(home) / 'source-overlay' / folder.name)
         return folder
     except InterruptedError:
         raise

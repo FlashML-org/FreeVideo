@@ -13,9 +13,9 @@ import os
 import re
 import threading
 import time
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import Request
 
-from . import chain_lock
+from . import chain_lock, loopback
 
 MODULE = 'freevideo_engine.page_service'
 # What it runs its models in. All else it started goes on: a file manager it opened, a model download.
@@ -107,7 +107,7 @@ def find(owner=None, base=None, home=None):
 def _ask(url, path, value=None, timeout=3):
     request = Request(url + path, data=None if value is None else json.dumps(value).encode(),
                       headers={} if value is None else {'Content-Type': 'application/json'})
-    with build_opener(ProxyHandler({})).open(request, timeout=timeout) as reply:
+    with loopback.opener().open(request, timeout=timeout) as reply:
         answer = json.loads(reply.read(65536))
     if not isinstance(answer, dict):
         raise ValueError('Not an answer of the service')

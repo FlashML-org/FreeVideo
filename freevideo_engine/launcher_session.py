@@ -41,7 +41,10 @@ from .runtime_alias import checked_real_path
 # Background launcher release checks while the window stays open.
 CHECK_SECONDS = 30 * 60
 MODEL_FILE_MISSING = r'Missing or incomplete bundled file: models/|Bundled model file has incorrect size: '     # how a start of an offline installation ends (portable.verify)
+AHEAD_SECONDS = 2           # from a quiet window to the page service being loaded ahead (Session._service_ahead)
 SETTLE_SECONDS = 60
+LAUNCH_ENDS = 10             # closing waits this long for it: whether the new version opens decides what the open pages are told
+LAUNCH_SECONDS = .05        # the window waits this long for the start of a new version, and then looks again at its next tick
 # A dismissed update stays closed until the launcher is opened again (the state is in memory only);
 # a newer release reminds at once.
 SNOOZE_SECONDS = 365 * 24 * 3600
@@ -217,6 +220,29 @@ def _recorded_source(selected):
         return None
 
 
+class Beside:
+    """Work that the window does not wait for: done(seconds) whether it is over, then result(), which raises what it raised."""
+
+    def __init__(self, work):
+        self.error = None
+
+        def run():
+            try:
+                work()
+            except BaseException as error:      # noqa: BLE001 - it is raised again where it is asked for
+                self.error = error
+        self.thread = threading.Thread(target=run, name='freevideo-update-launch')
+        self.thread.start()
+
+    def done(self, seconds=0):
+        self.thread.join(seconds)
+        return not self.thread.is_alive()
+
+    def result(self):
+        if self.error is not None:
+            raise self.error
+
+
 class Session:
     opened = None              # (server, selection, state) of the FreeVideo this launcher started, as last seen open
     back_version = ''          # the older version that waits for a video (action_notice back_waits)
@@ -244,6 +270,7 @@ class Session:
     update_intent = None
     update_source = 'launcher'
     update_waiting = update_restarting = False
+    update_launch = None        # the start of the new version, while it is under way (Beside)
     stops_for_update = False    # closing to put an update in: the open pages are told before the service ends
     switch_stopped = False      # its service was stopped for a switch of versions
     update_waits_since = None   # when an update began to wait for the model download to stop, None while it does not
@@ -281,6 +308,7 @@ class Session:
     clients_polled = queue_polled = foreign_polled = receipt_polled = beside_polled = resume_until = resume_polled = bridge_polled = 0.
     beside_seen = None
     bridge_pending = False
+    _ahead_at = None        # when the page service begins to load beside the window (_service_ahead)
     update_moved = False   # Update was pressed in a Mac app that was moved while it runs: the window says what to do
     bridge_written = (0., None)
     update_checked = 0.
@@ -3374,6 +3402,8 @@ class Session:
         return ''
 
     def dismiss_update(self):
+        if self.update_launch:          # the new version is being started: that is not taken back
+            return
         self.pending_update = None
         self.update_hold = self.update_force = self.update_background = self.update_after_failure = False
         self.bridge_pending = False
@@ -3787,8 +3817,7 @@ class Session:
             return
         if self._waits_for_downloads():
             return
-        from .launcher_update import (DownloadedLauncherUnavailable, LauncherStartBlocked, START_RETRY_WAITS, ask_again,
-                                      handoff, launch_download, overtaken)
+        from .launcher_update import ask_again, handoff, launch_download, overtaken
         if time.monotonic() < self.update_start_retry_at:
             return  # Security software may still be examining the new file: tick tries again after the wait.
         if ask_again(row):
@@ -3801,10 +3830,24 @@ class Session:
             # start that is refused is tried again.
             row = self.updater.state = dict(row, candidate=newest)
         self.persist()
+        source, pages, root, token = self.update_source, self.controller.state.get('status') == 'open', self.updater.root, self.updater.token
+
+        def launch():
+            handoff(row['candidate'], root, source, pages=pages)
+            launch_download(row['candidate'], root, token=token)
+        # Beside the window: the whole file is compared once more, and Windows may look at it before it lets it start. The window answers meanwhile.
+        self.update_launch, self.update_restarting = Beside(launch), True
+        self._update_launched()
+
+    def _update_launched(self):
+        """The new version was started, or why not. Asked at each tick until that is known."""
+        from .launcher_update import DownloadedLauncherUnavailable, LauncherStartBlocked, START_RETRY_WAITS
+        if not self.update_launch.done(LAUNCH_SECONDS):
+            return
+        launch, self.update_launch, self.update_restarting = self.update_launch, None, False
+        row = self.updater.state
         try:
-            handoff(row['candidate'], self.updater.root, self.update_source,
-                    pages=self.controller.state.get('status') == 'open')
-            launch_download(row['candidate'], self.updater.root, token=self.updater.token)
+            launch.result()
         except DownloadedLauncherUnavailable:
             self.error = ''
             self.updater.run('download', row['candidate'])
@@ -3878,6 +3921,10 @@ class Session:
 
     def _tick_updates(self):
         self.updates_ticked = True
+        if self.update_launch:
+            self._update_launched()
+            self._write_bridge_status()
+            return
         if self.unattended:
             return
         now = time.monotonic()
@@ -4792,6 +4839,8 @@ class Session:
                 self.prompt_installer.cancel()
                 if self.prompt_installer.thread:
                     self.prompt_installer.thread.join(5)
+            if self.update_launch and (not self.update_launch.done(LAUNCH_ENDS) or self.update_launch.error is None):
+                self.update_restarting = self.stops_for_update = True       # closed while the new version was being started: it opens, and this one ends for it
             url = getattr(self.controller, 'server_url', None)
             if self.stops_for_update and url and self.controller.owns_server():
                 announce_stop(url, 'update')
@@ -4946,6 +4995,19 @@ class Session:
         except OSError:
             pass
 
+    def _service_ahead(self):
+        """The window is there and the person has not pressed anything: the page service loads meanwhile (Controller.service_ahead).
+        Once for as long as nothing else happens, and not in the first moments, which are the window's."""
+        if self.smoke or self.controller.state.get('status') != 'ready':
+            self._ahead_at = None
+            return
+        now = time.monotonic()
+        if self._ahead_at is None:
+            self._ahead_at = now + AHEAD_SECONDS
+        elif self._ahead_at and now >= self._ahead_at:
+            self._ahead_at = 0
+            threading.Thread(target=self.controller.service_ahead, name='freevideo-service-ahead', daemon=True).start()
+
     def _tick_parts(self):
         self._look_at_connection()
         self._retry_after_driver()
@@ -4953,6 +5015,7 @@ class Session:
         if isinstance(self.controller, Controller) and not self.controller.busy:
             self.controller.check_server_exit()
             self.controller.check_shortcut()
+            self._service_ahead()
             # Read from the state: the look at the network links may have been the first to notice.
             ended = self.controller.state.get('engine_exit')
             if ended and ended is not self.exit_handled:

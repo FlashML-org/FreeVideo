@@ -1,10 +1,9 @@
 """Local page LAN settings, independent of the HTTP server."""
 import json
 from pathlib import Path
-import socket
 import time
 
-from . import lan_addresses, lan_assistant, lan_auth, lan_password
+from . import lan_addresses, lan_assistant, lan_auth, lan_password, loopback
 from .launcher_settings import Store, default_language
 
 # Why the launcher could not open phone access, for the page's phone panel.
@@ -96,7 +95,7 @@ def read(engine, run=None):
     enabled = False
     if flag and port is not None:
         try:
-            with socket.create_connection((installation.get('lan_host') or '127.0.0.1', port), timeout=.3):
+            with loopback.connect((installation.get('lan_host') or '127.0.0.1', port), timeout=.3):
                 enabled = True
         except OSError:
             pass

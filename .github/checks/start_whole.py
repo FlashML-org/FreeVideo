@@ -318,7 +318,10 @@ def answers(port):
         return False
 
 
-def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touched=True, press=press_launch, port=None):
+LOOKED = {'pressed after %d s' % seconds: seconds for seconds in (1, 3, 6)}         # a person looks at the window first; the page service loads meanwhile
+
+
+def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touched=True, press=press_launch, port=None, hold=0):
     """One opening. `seen()` gives the names of what is on the screen now: 'window', 'own', 'page'."""
     work = Work()
     try:
@@ -330,8 +333,8 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
             for name in seen():
                 if row.get(name) is None:
                     row[name] = passed()
-            if row['pressed'] is None:
-                waited = 0 if row['own'] is None else passed() - row['own']
+            if row['pressed'] is None and (row['own'] is None or passed() - row['own'] >= hold):          # `hold`: the person looks first
+                waited = 0 if row['own'] is None else passed() - row['own'] - hold
                 pressed, looked = press(lift=waited > 1)
                 if waited > 1 and any(each['covered'] for each in looked) and 'lifted' not in row:
                     row['lifted'] = passed()
@@ -407,6 +410,48 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
         return row
     finally:
         work.close()
+
+
+def of_freevideo(place):
+    """[(process, its name)] that were started from the folders under `place`."""
+    import psutil
+    found, folder = [], str(place).lower()
+    for process in psutil.process_iter(['name', 'exe', 'cmdline']):
+        words = ' '.join([process.info['exe'] or '', *(process.info['cmdline'] or ())]).lower()
+        if folder in words and process.pid != os.getpid():
+            found.append((process, process.info['name']))
+    return found
+
+
+def left_alone(click, place, seconds=120):
+    """Opened, looked at for two minutes with no key pressed, and closed by its own cross: what its processes hold meanwhile, and who is there afterwards."""
+    import first_click
+    import psutil
+    user = ctypes.WinDLL('user32')
+    user.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+    click()
+    began, windows, held = time.monotonic(), [], {}
+    while not windows and time.monotonic() - began < 90:
+        time.sleep(.2)
+        windows = first_click.windows_now()
+    if not windows:
+        return dict(window=None)
+    there = time.monotonic()
+    for at in (10, 30, 60, seconds):
+        time.sleep(max(0, there + at - time.monotonic()))
+        rows = []
+        for process, name in of_freevideo(place):
+            try:
+                rows.append((name, round(process.memory_info().private / 2**20), round(sum(process.cpu_times()[:2]), 1)))
+            except psutil.Error:
+                pass
+        held['%d s' % at] = dict(mb=sum(row[1] for row in rows), processes=sorted(rows, key=lambda row: -row[1])[:8])
+    for window in first_click.windows_now():
+        user.PostMessageW(window, 0x10, None, None)
+    closed = time.monotonic()
+    while of_freevideo(place) and time.monotonic() - closed < 40:
+        time.sleep(.2)
+    return dict(window=round(there - began, 2), held=held, gone_after=round(time.monotonic() - closed, 1), left=[name for _, name in of_freevideo(place)], windows=len(first_click.windows_now()))
 
 
 def told(name, how, row):
@@ -589,7 +634,7 @@ def main():
             last = ('compiled, protected', 'compiled, protected again', 'protected', 'protected again') if name == versions[-1][0] else ()
             guarded, deployed = False, Path(json.loads((home.parent / 'machine.json').read_text(encoding='utf-8'))['source'])
             try:
-                for how in ('first', 'files forgotten', 'again', 'model forgotten', 'model again', 'model untouched', 'compiled', *last):
+                for how in ('first', 'files forgotten', 'again', *LOOKED, 'model forgotten', 'model again', 'model untouched', 'compiled', 'compiled, looked at first', *last):
                     if how == 'compiled':          # what Python would otherwise make of FreeVideo's own source anew at each start
                         note = max((home / 'comfy-runs').glob('*/steps.txt'), key=lambda path: path.stat().st_mtime)
                         print('NOTE compiled before:', len(list(deployed.rglob('*.pyc'))), 'of', len(list((deployed / 'freevideo_engine').rglob('*.py'))), flush=True)
@@ -616,7 +661,7 @@ def main():
                         print('NOTE a file of %d GB was written in %.0f s' % (MODEL // 2**30, time.monotonic() - began), flush=True)
                     if how.endswith(('forgotten', 'untouched')):
                         print('NOTE Windows let go of its files:', forget_files(), flush=True)
-                    row = followed(browser, icon, seen, watch=20 if how == 'first' else 8 if how.startswith(('compiled', 'protected')) else WATCH, model=how.startswith('model'), touched=how != 'model untouched', port=port)
+                    row = followed(browser, icon, seen, watch=20 if how == 'first' else 8 if how.startswith(('compiled', 'protected')) or how in LOOKED else WATCH, model=how.startswith('model'), touched=how != 'model untouched', port=port, hold=6 if how.endswith('looked at first') else LOOKED.get(how, 0))
                     rows.append((name, how, row))
                     told(name, how, row)
                     print('SERVICE', name, how, json.dumps(service_steps(home, row)), flush=True)
@@ -642,6 +687,7 @@ def main():
                             raise back_check.CannotTell('the page of %s was not there to type in: %s' % (name, row))
                         print('NOTE the version before was not measured, only this one: its page was not there to type in: %s' % row, flush=True)
                         break
+                print('ALONE', name, json.dumps(left_alone(icon, computer.place)), flush=True)
             finally:
                 computer.close()
                 ahead.unlink(missing_ok=True)

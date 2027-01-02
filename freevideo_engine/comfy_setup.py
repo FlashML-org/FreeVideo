@@ -724,8 +724,10 @@ class Setup:
         return released
 
     def _stop_idle_prewarm(self):
+        from . import source_bytecode
         from .background_compile import COMPILE
         from .encoder_prewarm import IDLE
+        source_bytecode.give_way(lambda: self.runner.busy)
         COMPILE.stop()
         IDLE.stop()
 

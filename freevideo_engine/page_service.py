@@ -28,7 +28,7 @@ import weakref
 from aiohttp import web, WSMsgType
 from aiohttp.abc import AbstractAccessLogger
 
-from . import host, open_lines, proxy_identity, route_groups, start_steps, startup_work
+from . import host, open_lines, proxy_identity, route_groups, service_ready, start_steps, startup_work
 from .app_entry import CREATE
 from .system import windows
 
@@ -410,6 +410,8 @@ def main(argv=None):
     parser.add_argument('--listen', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8190)
     args = parser.parse_args(argv)
+    if os.environ.pop(service_ready.ENV, None):
+        service_ready.wait()
     start_steps.step('loaded')
     if os.environ.get('FREEVIDEO_INSTALL_ENGINE'):
         from .uninstall_run import ask_first

@@ -36,7 +36,7 @@ ENGINE = {
               'agent', 'sessions', 'setup-runs', 'logs', 'tmp', 'install-temp', 'cache', 'cards', 'kernel-cache', 'derived-cache', 'input-cache', 'sampling-cache',
               'release-media', 'tuning', 'diagnostics', 'measurement', 'prompt-vlm-runs', 'image-failure-reports', '.freevideo', '.gitignore', 'machine.json',
               'verified-models.json', 'verified-cache.json', 'prepared-cache.json', 'file-hash-receipts.json', 'local-model-scan.json', 'local-build.json', 'uninstall.json', 'uninstall-list.json',
-              'kernel-capabilities.json', 'resource-history.sqlite3', 'compatibility.sqlite3', 'encoder-workspace.json', 'startup-prewarm.json', 'speed-history.jsonl', 'downloads.jsonl',
+              'kernel-capabilities.json', 'compiled-modules.json', 'resource-history.sqlite3', 'compatibility.sqlite3', 'encoder-workspace.json', 'startup-prewarm.json', 'speed-history.jsonl', 'downloads.jsonl',
               'upscale-times.json', 'download-speed.json', 'download-shares', 'download-mirror.json', 'download-list-checks.json', 'download-places.json', 'video-model-places.json', 'model-queue.json', 'model-shelf.json',
               'model-downloader.stop', 'model-downloader.log', 'image-download-reports', 'weights-used.json', 'comfy-host-stats.json', 'model-upgrade-plan.json', 'precompile.json', 'precompile.log', 'precompile.stop', 'precompile_state.json', 'accel-switches.json',
               'accel-changing', 'idle-models.json', 'one-base.json', 'last-exit.json', 'last-video-model.json', 'lent-cards.json', 'loop-stalls.json', 'length-limit-assumed.json',

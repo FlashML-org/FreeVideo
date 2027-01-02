@@ -11,6 +11,7 @@ again and again, as it is at that time: what it starts, the seconds to FreeVideo
 What must hold: the two programs have the same base, else there is no small update at all; this version opens each time, from the
 FreeVideo.exe of the release; at the third opening at the latest the icon starts the small program, and nothing is unpacked any more.
 The last line is VERDICT: GREEN, RED with what did not hold, or CANNOT TELL."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 ROOT = Path(__file__).resolve().parents[2]
-CLICKS = 'first', 'second', 'third', 'fourth', 'files forgotten'
+CLICKS = 'first', 'second', 'third', 'compiled at each opening', 'fourth', 'files forgotten'
 
 
 def following(published):
@@ -62,7 +63,7 @@ def walk(work, earlier, folder, small):
     import self_back_check as back
     from back_check import CannotTell, Version, name_of
     from first_click import windows_now
-    from freevideo_engine import desktop_shortcut, start_program
+    from freevideo_engine import desktop_shortcut, launcher_code, start_program
     from kept_files import forget_files
     from start_seen import check, opening, picture
     person, new = back.Watcher(work, 'en'), Version(folder, work)
@@ -87,11 +88,27 @@ def walk(work, earlier, folder, small):
         while person.noted_at() == noted and time.monotonic() < end:
             time.sleep(.2)
         last, programs = person.ledger().get('last'), sorted({Path(row['exe']).parent.name[:12] for row in person.table().values()})
-        row = dict(window=said['own'], small_window=said['small'], unpacked=len(unpacked() - before), icon_starts='the small program' if what.parent.name == known else 'FreeVideo.exe', runs=programs)
+        row = dict(window=said['own'], until_its_own_code=began_after(), steps=steps(), small_window=said['small'], unpacked=len(unpacked() - before), icon_starts='the small program' if what.parent.name == known else 'FreeVideo.exe', runs=programs)
         print('CLICK', wanted.name, how, json.dumps(row), flush=True)
         picture(work, '%s %s' % (wanted.name, how))
         check('%s, %s: that version opens' % (wanted.name, how), said['own'] is not None and last == wanted.revision, '%s, it opened %s' % (said, name_of([base, newer], last)))
         return row
+
+    def began_after():
+        """Seconds from the click to the first line of FreeVideo's own code: Windows, the executable, and its look at the source of an update."""
+        try:
+            rows = [json.loads(line) for line in (person.home / 'opens.jsonl').read_text(encoding='utf-8').splitlines()]
+            return [row['program'] for row in rows if 'program' in row][-1]
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def steps():
+        """When each part of the way to the window was over, in seconds from the click, as the launcher noted it itself."""
+        try:
+            rows = [json.loads(line) for line in (person.home / 'opens.jsonl').read_text(encoding='utf-8').splitlines()]
+            return [row['steps'] for row in rows if 'steps' in row][-1]
+        except (OSError, ValueError, IndexError):
+            return None
 
     def closed():
         person.close()
@@ -120,6 +137,8 @@ def walk(work, earlier, folder, small):
         for how in CLICKS:
             if how == 'files forgotten':
                 print('NOTE Windows let go of its files:', forget_files(), flush=True)
+            if how == 'compiled at each opening':
+                shutil.rmtree(person.home / launcher_code.FOLDER, ignore_errors=True)
             row, began = click(how, newer), time.monotonic()
             while how == 'first' and not (start_program.tried(home) == 'ok' and start_program.complete(kept)) and time.monotonic() - began < 240:
                 time.sleep(1)
@@ -127,8 +146,17 @@ def walk(work, earlier, folder, small):
                 check('while it is open the first time the small program is tried and the files are kept', start_program.tried(home) == 'ok' and start_program.complete(kept),
                       'tried: %r, kept: %s' % (start_program.tried(home), start_program.complete(kept)))
                 print('NOTE that took %.0f s' % (time.monotonic() - began), flush=True)
-            elif how == 'second':
-                time.sleep(15)
+                tree = next(path for path in (person.home / 'source-overlay').iterdir() if path.name.startswith(newer.name + '-'))
+                while not launcher_code.place(tree).is_file() and time.monotonic() - began < 90:
+                    time.sleep(1)
+                check('what the launcher compiled is kept', launcher_code.place(tree).is_file())
+                for turn in range(2):
+                    since, files = time.monotonic(), [path for path in tree.rglob('*') if path.is_file()]
+                    for path in files:
+                        hashlib.sha256(path.read_bytes()).digest()
+                    print('NOTE every file of the new source read and hashed once: %d files, %.2f s' % (len(files), time.monotonic() - since), flush=True)
+            elif how in ('second', 'compiled at each opening'):
+                time.sleep(15)          # it writes what it compiled after ten
             else:
                 check('%s: the icon starts the small program, and nothing is unpacked' % how, row['icon_starts'] == 'the small program' and not row['unpacked'], row)
                 time.sleep(5)

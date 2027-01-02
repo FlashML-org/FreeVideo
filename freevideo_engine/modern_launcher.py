@@ -533,6 +533,15 @@ def serve_instance(app, session, bridge, name):
                 pending.extend(bytes(socket.readAll()))
                 if len(pending) < 4:
                     return
+                answer(socket, pending)
+            def answer(socket, pending):
+                if not pending:
+                    return          # answered, or it did not wait
+                if getattr(session, 'update_launch', None):
+                    # A newer version is being started: whether this window closes for it is known in a moment. "ok" now would leave no window at all.
+                    from PySide6.QtCore import QTimer
+                    QTimer.singleShot(100, lambda: answer(socket, pending))
+                    return
                 if pending.startswith(b'open') and not pending.endswith(b'\n') and len(pending) <= 300:
                     return  # the rest of the link is on its way
                 link = _opened_link(bytes(pending))
@@ -543,9 +552,11 @@ def serve_instance(app, session, bridge, name):
                     socket.write(b'ok')
                 else:
                     socket.write(b'closing' if session.closing else b'no')
+                pending.clear()
                 socket.flush()
                 socket.disconnectFromServer()
             socket.readyRead.connect(ready)
+            socket.disconnected.connect(pending.clear)
             socket.disconnected.connect(socket.deleteLater)
     server.newConnection.connect(accept)
     return server
@@ -1271,7 +1282,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
         @Slot(result=str)
         def closeChoice(self):
             # Closing already decided (an update hand-over, or Exit chosen): nothing more to ask.
-            if session.closing:
+            if session.closing or session.update_launch:
                 return ''
             try:
                 return session.close_choice()
@@ -1383,7 +1394,7 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
         asks is asked here. Refusing the event keeps the program open; a sign-out is then cancelled by the system."""
         def eventFilter(self, watched, event):
             # The launcher's own quit comes this way too: once it is closing (an answer, an update) nothing is asked.
-            if event.type() != QEvent.Type.Quit or session.closing or session.smoke:
+            if event.type() != QEvent.Type.Quit or session.closing or session.update_launch or session.smoke:
                 return False
             from PySide6.QtCore import QMetaObject
             window = engine.rootObjects()[0]
@@ -1419,7 +1430,10 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
     bridge.shelf = shelf(bridge, session.engine_root)
     bridge.shelf.gone.connect(lambda row: bridge.invoke(session.upgrade.room_again, session.engine_root()))      # what did not fit may fit now
     engine.rootContext().setContextProperty('shelf', bridge.shelf)
+    from . import launcher_opens
+    launcher_opens.step('told')
     engine.load(file_url(Path(__file__).parent / 'launcher/Main.qml'))
+    launcher_opens.step('laid_out')
     if ahead:
         ahead.clear()       # the engine has them by now, and they go before it does
     if not engine.rootObjects():
@@ -1461,8 +1475,9 @@ def create_ui(session, *, show=True, instance=None, forward=True, ahead=None):
             # Seconds have passed since the click: a window that only appears can be behind the ones used meanwhile.
             window.raise_()
             window.requestActivate()
-        from . import launcher_opens, start_program
+        from . import launcher_code, launcher_opens, start_program
         start_program.shown()
+        launcher_code.later()
         QTimer.singleShot(0, lambda: launcher_opens.note(result='window'))
         QTimer.singleShot(1500, window, lambda: launcher_opens.note(front=window.isActive()))
         from . import window_cache
@@ -1746,12 +1761,16 @@ def main(session=None):
         # The hand-over counts for minutes; a start this soon after it is the update's own, a later one a person's again.
         restarted = replacing and handed_over(identity, launcher_root(), seconds=60)
         launcher_opens.note(after_update=restarted, beside=instance.endswith(BESIDE))
+    launcher_opens.step('alone')
     ahead = None if smoke or silent else window_ahead()
+    launcher_opens.step('qt')
     from .launcher_session import Session
     from .launcher_settings import Store
+    launcher_opens.step('modules')
     if session is None:
         session = Session(smoke=smoke, unattended=silent, store=Store(launcher_root(),
             documents=launcher_root() / 'smoke-documents' if smoke else None))
+    launcher_opens.step('session')
     if wanted and wanted['folder']:
         try:
             unattended.place(session, wanted['folder'])

@@ -134,11 +134,10 @@ def read(folder):
 
 
 def address(host, port, timeout=4.):
-    """Whether anything listens there. A closed port of this computer takes Windows about 2 s to refuse, longer than the
-    launcher's checks wait, so both look the same to them."""
-    import socket
+    """Whether anything listens there."""
+    from . import loopback
     try:
-        socket.create_connection((host, port), timeout=timeout).close()
+        loopback.connect((host, port), timeout=timeout).close()
         return 'a program listens and gives no answer'
     except ConnectionRefusedError:
         return 'nothing listens'

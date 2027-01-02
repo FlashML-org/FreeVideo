@@ -1,8 +1,10 @@
 """What FreeVideo does quietly once its page service has started, before anyone asks for a video: compile the kernels an
-update or a new driver left to compile. Work that is asked for stops it at once (steward.py). No model file is read here:
-the page asks for that once it can be used, and then one thing is done after the other (video_warm.py)."""
+update or a new driver left to compile, and compile the modules that later starts load. Work that is asked for stops the
+first at once (steward.py) and the second within a moment (source_bytecode.py). No model file is read here: the page asks
+for that once it can be used, and then one thing is done after the other (video_warm.py)."""
 import logging
 import os
+import subprocess
 import threading
 import time
 
@@ -71,8 +73,30 @@ def begin():
     for work in (say_whose_weights, tidy_settings, background_compile, sage_repair):
         try:
             work()
-        except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
+        except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
+                subprocess.SubprocessError) as error:
             logging.info('[FreeVideo] %s not started: %s', work.__name__, type(error).__name__)
+
+
+def compiled_modules(wait=None):
+    """Compile, once for the starts after this one, FreeVideo's own modules (source_bytecode.py) and, when the engine is there,
+    the libraries a video loads (engine_bytecode.py). Without it each process compiles them again, as before."""
+    from . import engine_bytecode, source_bytecode
+    wait = wait or threading.Event().wait
+    failures = (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
+    try:
+        source_bytecode.compile_when_quiet(comfy_bridge.source_root(), busy)
+    except failures as error:
+        logging.info('[FreeVideo] Modules not compiled: %s', type(error).__name__)
+    while not video_ready():
+        wait(INSTALL_POLL)
+    try:
+        root, machine = comfy_bridge.installation()
+        source = comfy_bridge.source_root()
+        engine_bytecode.compile_when_quiet(root, machine['python'], busy, cwd=str(source), environment=lambda: dict(
+            comfy_bridge.engine_environment(root, source), FREEVIDEO_HOME=str(root), PYTHONPATH=str(source)))
+    except failures as error:
+        logging.info('[FreeVideo] Libraries not compiled: %s', type(error).__name__)
 
 
 def video_ready():
@@ -126,3 +150,4 @@ async def started(app):
     # Reading what is owed takes a moment on a slow disk: never on the page's own thread.
     threading.Thread(target=follow, name='FreeVideo startup work', daemon=True).start()
     threading.Thread(target=tidy_models, name='FreeVideo model files', daemon=True).start()
+    threading.Thread(target=compiled_modules, name='FreeVideo compiled modules', daemon=True).start()
