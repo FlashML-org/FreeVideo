@@ -19,6 +19,10 @@ after Windows let go of it: `model forgotten` and `model again`, and a third tim
 READ AHEAD is what FreeVideo itself wrote down of it. A version that reads only once the card is loaded is asked to here, as there is no card, and is
 told every two seconds that somebody types, as its own page tells it.
 
+SERVICE is where the time from the key to the page service went. Last come an opening with FreeVideo's own source compiled beforehand
+(`compiled`), and for the version measured last four with the protection of Windows on, which people have and these computers come without (`protected`,
+each twice: in the first one the files are looked through). IMPORTS is how long each module takes to load.
+
 What stands in: the graphics card is one that is said to be there, and that file holds nothing. So loading onto a card is not in any number here: no
 waits in these numbers do not say that there are none on a computer with a card.
 The clicks and letters in the page come from the browser's own interface for tools, not from a mouse. The last line is VERDICT: MEASURED or CANNOT TELL."""
@@ -314,7 +318,7 @@ def followed(browser, click, seen, watch=WATCH, until=UNTIL, model=False, touche
     """One opening. `seen()` gives the names of what is on the screen now: 'window', 'own', 'page'."""
     work = Work()
     try:
-        began, clock, row, session, tried = time.time(), time.monotonic(), dict(window=None, own=None, pressed=None, answers=None, page=None, drawn=None, typed=None), None, 0
+        began, clock, row, session, tried = time.time(), time.monotonic(), dict(began=began, window=None, own=None, pressed=None, answers=None, page=None, drawn=None, typed=None), None, 0
         click()
         passed, notes, covered, there = (lambda: round(time.monotonic() - clock, 2)), [], None, False
         while passed() < until:
@@ -428,6 +432,66 @@ def edge(folder):
     return subprocess.Popen([str(program), *flags, 'about:blank'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
 
 
+def service_steps(home, row):
+    """Where the time from the key to the service went, in seconds from the double click: what the service wrote of its own start."""
+    folders = sorted((home / 'comfy-runs').glob('*'), key=lambda path: path.stat().st_mtime)
+    note = folders[-1] / 'steps.txt' if folders else None
+    if note is None or not note.is_file():
+        return dict(said='nothing was written down')
+    steps = [line.split() for line in note.read_text(encoding='utf-8', errors='replace').splitlines() if line.startswith('step ')]
+    begun = note.stat().st_ctime - row['began']          # on Windows that is when the file was made
+    at = {name: float(seconds) for _, seconds, name in steps}
+    groups = [(round(float(after[1]) - float(before[1]), 1), after[2]) for before, after in zip(steps, steps[1:])]
+    return dict(pressed=row['pressed'], folder_made=round(folders[-1].stat().st_ctime - row['began'], 2), python_runs=round(begun, 2),
+                **{name: round(begun + at[name], 2) for name in ('loaded', 'built', 'listens') if name in at}, answers=row['answers'], longest=sorted(groups, reverse=True)[:8])
+
+
+IMPORTS = '''
+import importlib, sys, time
+sys.path.insert(0, sys.argv[1])
+began = time.perf_counter()
+for name in sys.argv[2].split(','):
+    for way in (name, '.'.join(name.rsplit('_', 1))):          # a part in a folder of its own is written down with a _
+        try:
+            importlib.import_module('freevideo_engine.' + way)
+            break
+        except ModuleNotFoundError as error:
+            last = error
+        except Exception as error:
+            last = error
+            break
+    else:
+        print('NOT', name, last)
+print('ALL %.2f s, %d modules, of them FreeVideo\\'s %d' % (time.perf_counter() - began, len(sys.modules), sum(name.startswith('freevideo_engine') for name in sys.modules)))'''
+
+
+def imports(python, source, note, title):
+    """Every module the service loads, one process for all of them, as it does: how long each took by itself."""
+    names = [line.split()[2].removeprefix('group_') for line in note.read_text(encoding='utf-8').splitlines() if line.startswith('step ') and ' group_' in line]
+    done = subprocess.run([str(python), '-B', '-X', 'importtime', '-c', IMPORTS, str(source), ','.join(names)], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180)
+    rows = []
+    for line in done.stderr.splitlines():
+        parts = line.removeprefix('import time:').split('|')
+        if line.startswith('import time:') and len(parts) == 3 and parts[0].strip().isdigit():
+            rows.append((int(parts[0]) / 1e6, parts[2].strip()))
+    own = [seconds for seconds, name in rows if name.startswith('freevideo_engine')]
+    print('IMPORTS', title, done.stdout.strip().replace('\n', '; ')[-600:], '- by themselves: FreeVideo\'s %.2f s, others %.2f s; the longest' % (sum(own), sum(seconds for seconds, _ in rows) - sum(own)),
+          [(round(seconds, 2), name) for seconds, name in sorted(rows, reverse=True)[:25]], flush=True)
+
+
+def protect():
+    """The protection of Windows on with nothing left out, as a person has it. It stays so to the end: what is measured without it comes before."""
+    import first_click
+    from scripts import scan_windows_release
+    try:
+        scan_windows_release.enable_realtime()
+        print('NOTE', first_click.protection(), flush=True)
+        return True
+    except Exception as error:
+        print('NOTE the protection could not be turned on here:', str(error)[-300:], flush=True)
+        return False
+
+
 def installs(back_check):
     """As back_check installs it, with this environment's Python and what its own start wrote down."""
     return back_check.INSTALL.replace("machine = dict.fromkeys(", "python, known = sys.argv[7], json.loads(Path(sys.argv[8]).read_text(encoding='utf-8'))\nmachine = dict.fromkeys(", 1).replace(
@@ -514,8 +578,26 @@ def main():
                 shutil.copy2(small, front)
                 target, kept = front, home / 'opened' / program.parent.name[:16] / 'files.txt'
             icon = computer.icon(str(target))
+            # Once the protection is on it stays on, so only the version measured last is opened with it: the other one on another computer.
+            last = ('compiled, protected', 'compiled, protected again', 'protected', 'protected again') if name == versions[-1][0] else ()
+            guarded, deployed = False, Path(json.loads((home.parent / 'machine.json').read_text(encoding='utf-8'))['source'])
             try:
-                for how in ('first', 'files forgotten', 'again', 'model forgotten', 'model again', 'model untouched'):
+                for how in ('first', 'files forgotten', 'again', 'model forgotten', 'model again', 'model untouched', 'compiled', *last):
+                    if how == 'compiled':          # what Python would otherwise make of FreeVideo's own source anew at each start
+                        note = max((home / 'comfy-runs').glob('*/steps.txt'), key=lambda path: path.stat().st_mtime)
+                        print('NOTE compiled before:', len(list(deployed.rglob('*.pyc'))), 'of', len(list((deployed / 'freevideo_engine').rglob('*.py'))), flush=True)
+                        imports(python, deployed, note, name + ', source alone')
+                        at = time.monotonic()
+                        subprocess.run([str(python), '-m', 'compileall', '-q', str(deployed / 'freevideo_engine')], timeout=300)
+                        print('NOTE compiled in %.1f s: %d files' % (time.monotonic() - at, len(list(deployed.rglob('*.pyc')))), flush=True)
+                        imports(python, deployed, note, name + ', compiled')
+                    if how == 'compiled, protected':          # as a person has it: these computers are without it
+                        guarded = protect()
+                    if 'protected' in how and not guarded:
+                        continue
+                    if how == 'protected':
+                        for path in list(deployed.rglob('*.pyc')):
+                            path.unlink()
                     if how == 'model forgotten':
                         ahead.parent.mkdir(parents=True, exist_ok=True)
                         part, began = os.urandom(2**22), time.monotonic()
@@ -527,9 +609,10 @@ def main():
                         print('NOTE a file of %d GB was written in %.0f s' % (MODEL // 2**30, time.monotonic() - began), flush=True)
                     if how.endswith(('forgotten', 'untouched')):
                         print('NOTE Windows let go of its files:', forget_files(), flush=True)
-                    row = followed(browser, icon, seen, watch=20 if how == 'first' else WATCH, model=how.startswith('model'), touched=how != 'model untouched', port=port)
+                    row = followed(browser, icon, seen, watch=20 if how == 'first' else 8 if how.startswith(('compiled', 'protected')) else WATCH, model=how.startswith('model'), touched=how != 'model untouched', port=port)
                     rows.append((name, how, row))
                     told(name, how, row)
+                    print('SERVICE', name, how, json.dumps(service_steps(home, row)), flush=True)
                     picture(work, '%s-%s' % (name, how.replace(' ', '-')))
                     (work / 'pictures').mkdir(exist_ok=True)
                     (work / 'pictures' / ('%s-%s.json' % (name, how.replace(' ', '-')))).write_text(json.dumps(row), encoding='utf-8')
@@ -552,6 +635,8 @@ def main():
             finally:
                 computer.close()
                 ahead.unlink(missing_ok=True)
+                for path in json.loads(made.stdout.splitlines()[-1]):          # the next version makes its own
+                    Path(path).unlink(missing_ok=True)
     except (back_check.CannotTell, subprocess.SubprocessError, RuntimeError, StopIteration) as error:
         print('NOTE', str(error)[-3000:], flush=True)
         for log in sorted((path for path in work.rglob('*.log') if work / 'browser' not in path.parents and path.stat().st_size), key=lambda path: -path.stat().st_mtime)[:12]:

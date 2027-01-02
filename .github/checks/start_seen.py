@@ -210,12 +210,19 @@ def protection_says(work, small, expected):
     known.write_bytes(b'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR' + b'-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
 
     def asked(path, name):
-        report = work / name / 'report.json'
-        try:
-            scan_windows_release.scan([path], report)
-        except Exception as error:
-            print('SCAN', name, error, flush=True)
-        said = json.loads(report.read_text(encoding='utf-8'))
+        for turn in range(4):       # the protection of a computer that was just made may not be there yet, or not get its update
+            report = work / (name + ('-%d' % turn if turn else '')) / 'report.json'
+            try:
+                scan_windows_release.scan([path], report)
+            except Exception as error:
+                print('SCAN', name, error, flush=True)
+            said = json.loads(report.read_text(encoding='utf-8'))
+            if said['status'] != 'error' or 'exit_code' in said['files'][0]:
+                break
+            updated = report.parent / 'defender-update.log'
+            print('NOTE the protection of this computer did not scan:', updated.read_text(encoding='utf-8', errors='replace').replace('\0', '')[-400:] if updated.is_file() else said.get('error'), flush=True)
+            subprocess.run(['powershell.exe', '-NoProfile', '-Command', 'Start-Service WinDefend'], capture_output=True)
+            time.sleep(30)
         log = report.parent / 'defender-scan-0.log'
         words = ' '.join(log.read_text(encoding='utf-8', errors='replace').replace('\0', '').split()) if log.is_file() else ''
         print('SCAN', name, json.dumps(said), words[-400:], flush=True)
