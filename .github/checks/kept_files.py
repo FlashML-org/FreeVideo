@@ -87,24 +87,89 @@ def texts(window):
     return [text for text in found if text]
 
 
-def watched(title, click, work, seconds=30):
-    """One opening: every window that comes and goes, and how the process that was started ends."""
-    out = (work / 'said.txt').open('w+b')
-    began, made, rows, before, end = time.monotonic(), click(out), [], None, None
-    while time.monotonic() - began < seconds:
-        now = sorted((kind, name) for _, _, kind, name in first_click.seen())
-        if now != before:
-            boxes = [texts(window) for window, _, kind, _ in first_click.seen() if kind == '#32770']
-            rows.append((round(time.monotonic() - began, 2), now, *boxes))
-            before = now
-            if any(kind.startswith('Qt') for kind, _ in now):
-                picture(work, 'why-' + title.split()[0])
-        if made is not None and made.poll() is not None:
-            end = (made.returncode & 0xffffffff, round(time.monotonic() - began, 2))
-            break
-        time.sleep(.01)
+class Ends:
+    """How every process of this FreeVideo.exe ends, whoever started it, and every window it has, hidden ones too."""
+
+    def __init__(self, program):
+        from ctypes import wintypes
+        self.types, self.program = wintypes, os.path.normcase(str(program))
+        self.kernel, self.user = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('user32', use_last_error=True)
+        self.kernel.OpenProcess.restype = wintypes.HANDLE
+        self.kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        self.kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.called = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        self.user.EnumWindows.argtypes = [self.called, wintypes.LPARAM]
+        self.user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self.user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        self.user.IsWindowVisible.argtypes = [wintypes.HWND]
+        self.began, self.held, self.rows, self.passed = time.monotonic(), {}, [], set()
+        self.passed.update(psutil_pids())
+
+    def now(self):
+        return round(time.monotonic() - self.began, 2)
+
+    def look(self):
+        import psutil
+        for pid in psutil_pids() - self.passed:
+            self.passed.add(pid)
+            try:
+                process = psutil.Process(pid)
+                if os.path.normcase(process.exe()) == self.program:
+                    handle = self.kernel.OpenProcess(0x1000, False, pid)
+                    if handle:
+                        self.held[pid] = handle
+                        self.rows.append('%.2f process %d began, started by %s' % (self.now(), pid, process.parent().name() if process.parent() else 'one that has gone'))
+            except (psutil.Error, OSError):
+                pass
+        found = set()
+
+        def each(window, _):
+            pid, kind = self.types.DWORD(), ctypes.create_unicode_buffer(200)
+            thread = self.user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+            if pid.value in self.held:
+                self.user.GetClassNameW(window, kind, 200)
+                found.add((pid.value, thread, kind.value, bool(self.user.IsWindowVisible(window))))
+            return True
+        self.user.EnumWindows(self.called(each), 0)
+        for row in sorted(found - self.passed):
+            self.passed.add(row)
+            self.rows.append('%.2f process %d, thread %d has %s%s' % (self.now(), *row[:3], ', seen' if row[3] else ''))
+        for pid, handle in list(self.held.items()):
+            code = self.types.DWORD()
+            if self.kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:
+                self.rows.append('%.2f process %d ended with %#x' % (self.now(), pid, code.value))
+                self.kernel.CloseHandle(self.held.pop(pid))
+
+    def close(self):
+        for handle in self.held.values():
+            self.kernel.CloseHandle(handle)
+
+
+def psutil_pids():
+    import psutil
+    return set(psutil.pids())
+
+
+def watched(title, click, work, program, seconds=20):
+    """One opening: every window that comes and goes, and how each of its processes ends."""
+    out, ends = (work / 'said.txt').open('w+b'), Ends(program)
+    click(out)
+    came = None
+    while ends.now() < seconds and (came is None or ends.now() < came + 2):
+        ends.look()
+        if came is None and first_click.windows_now():
+            came = ends.now()
+        for window, _, kind, _ in first_click.seen() if came is None else ():
+            if kind == '#32770':
+                ends.rows.append('a box: %s' % texts(window))
+        time.sleep(.005)
+    ends.close()
     out.seek(0)
-    print('WHY', title, json.dumps(dict(ended=end, windows=rows, wrote=out.read().decode('utf-8', 'replace')[-2500:])), flush=True)
+    print('WHY %s: window after %s s' % (title, came), flush=True)
+    print('    ' + '\n    '.join(ends.rows), flush=True)
+    said = out.read().decode('utf-8', 'replace')
+    print('    wrote', len(said), 'letters', flush=True)
     out.close()
 
 
@@ -126,26 +191,34 @@ def why(program, front, start_program, computer, work, icon):
     kept = start_program.home_of(program) / 'opened' / program.parent.name[:16]
     rows = list(start_program._rows(kept / '_MEI00000000'))
     listed = ''.join('%d\t%s\n' % (size, name) for name, size in rows) + 'all\t%d\n' % len(rows)
-    copied, short = work / 'copied/_MEI00000000', Path(os.environ['SystemDrive'] + '/') / 'k/_MEI00000000'
-    for folder in (copied, short):
-        shutil.copytree(kept / '_MEI00000000', folder)
+    small = {name: value for name, value in computer.env.items() if name.upper() not in start_program.FIRST}
+    usual = {name: value for name, value in small.items() if name.upper() != 'PYINSTALLER_RESET_ENVIRONMENT'}
+    told = dict(usual, _PYI_ARCHIVE_FILE=str(program), _PYI_APPLICATION_HOME_DIR=str(kept / '_MEI00000000'), _PYI_PARENT_PROCESS_LEVEL='0')
 
-    def straight(folder, **more):
-        env = {name: value for name, value in computer.env.items() if name.upper() not in start_program.FIRST and name.upper() != 'PYINSTALLER_RESET_ENVIRONMENT'}
-        env.update(_PYI_ARCHIVE_FILE=str(program), _PYI_APPLICATION_HOME_DIR=str(folder), _PYI_PARENT_PROCESS_LEVEL='0', **more)
-        return lambda out: subprocess.Popen([str(program)], env=env, cwd=program.parent, close_fds=True, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
-    for title, click in (('straight, the kept files', straight(kept / '_MEI00000000')),
-                         ('waited-for, the kept files', straight(kept / '_MEI00000000', FREEVIDEO_START_WAITS='1')),
-                         ('copied files in this folder', straight(copied)),
-                         ('short folder, copied files', straight(short)),
-                         ('small program, started here', lambda out: subprocess.Popen([str(front)], env=computer.env, cwd=front.parent, close_fds=True, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)),
-                         ('icon, the small program', lambda out: icon())):
+    def straight(folder=program.parent, silent=True, flags=0, **more):
+        """As the small program starts it, but for what is named: without anything to write to, and in its folder."""
+        ways = {} if silent else dict(stdin=subprocess.DEVNULL)
+        return lambda out: subprocess.Popen([str(program)], env=dict(told, **more), cwd=folder, close_fds=True, creationflags=flags, **ways, **({} if silent else dict(stdout=out, stderr=subprocess.STDOUT)))
+
+    def front_way(**more):
+        return lambda out: subprocess.Popen([str(front)], env=dict(small, **more), cwd=front.parent, close_fds=True)
+    for title, click in (('straight, with a place to write to', straight(silent=False)),
+                         ('straight, without one', straight(flags=8)),
+                         ('straight, without one, in the folder of the small program', straight(folder=front.parent, flags=8)),
+                         ('straight, without one, waited for', straight(flags=8, FREEVIDEO_START_WAITS='1')),
+                         ('straight, without one, waited for, with a small window that is not there', straight(flags=8, FREEVIDEO_START_WAITS='1', FREEVIDEO_START_WINDOW='4')),
+                         ('small program without its window', front_way(FREEVIDEO_NO_START_WINDOW='1')),
+                         ('small program', front_way()),
+                         ('icon', lambda out: icon())):
         (kept / 'files.txt').write_text(listed, encoding='utf-8', newline='\n')
-        watched(title, click, work, 30 if 'small' not in title else 15)
-        print('     its list is still there:', (kept / 'files.txt').is_file(), flush=True)
+        watched(title, click, work, program)
+        print('    its list is still there:', (kept / 'files.txt').is_file(), flush=True)
         written()
         first_click.nothing_runs(computer)
         time.sleep(1)
+    asked = subprocess.run(['powershell.exe', '-NoProfile', '-Command', "Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue | "
+                            "Where-Object { $_.ProviderName -match 'Error|Hang' } | Select-Object -First 6 | ForEach-Object { $_.Message }"], capture_output=True, text=True, errors='replace', timeout=90)
+    print('what Windows noted of programs that broke down:', asked.stdout[-5000:] or 'nothing', flush=True)
 
 
 def moved(program):
